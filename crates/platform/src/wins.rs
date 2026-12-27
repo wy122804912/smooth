@@ -226,6 +226,163 @@ pub fn let_forward() {
     }
 }
 
+/// Invoke the running Tools3000 tray's Search item. A second process opens Settings.
+pub fn tools3000_search() -> bool {
+    unsafe {
+        let Ok(window) = FindWindowW(w!("Tools3000_MessageWindow"), w!("Tools3000MessageWindow")) else { return false };
+        let process = pid(window);
+        let Some(path) = crate::util::process_path(process) else { return false };
+        if !path.rsplit('\\').next().is_some_and(|exe| exe.eq_ignore_ascii_case("Tools3000.exe")) {
+            return false;
+        }
+        const TRAY_SEARCH: WPARAM = WPARAM(1005);
+        let _ = AllowSetForegroundWindow(process);
+        PostMessageW(Some(window), WM_COMMAND, TRAY_SEARCH, LPARAM(0)).is_ok()
+    }
+}
+
+/// Active keyboard layout / Chinese IME conversion state for the last non-Smooth foreground window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputState {
+    /// Primary language ID of the active keyboard layout (0x04 = Chinese, 0x09 = English, etc.).
+    pub primary_lang: u16,
+    /// True when a Chinese keyboard layout is currently in Chinese (native) conversion mode.
+    pub chinese_mode: bool,
+    /// True when Caps Lock is toggled on.
+    pub caps: bool,
+}
+
+impl InputState {
+    pub fn is_chinese_mode(self) -> bool {
+        self.primary_lang == 0x04 && self.chinese_mode
+    }
+    pub fn label(self, chinese_ui: bool) -> &'static str {
+        if self.primary_lang == 0x04 {
+            if self.chinese_mode {
+                if chinese_ui {
+                    "中"
+                } else {
+                    "ZH"
+                }
+            } else if chinese_ui {
+                "英"
+            } else {
+                "EN"
+            }
+        } else {
+            match self.primary_lang {
+                0x11 => {
+                    if chinese_ui {
+                        "日"
+                    } else {
+                        "JA"
+                    }
+                }
+                0x12 => {
+                    if chinese_ui {
+                        "韩"
+                    } else {
+                        "KO"
+                    }
+                }
+                0x15 => {
+                    if chinese_ui {
+                        "波"
+                    } else {
+                        "PL"
+                    }
+                }
+                _ => {
+                    if chinese_ui {
+                        "英"
+                    } else {
+                        "EN"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ime_control_query(ime: HWND, cmd: usize) -> Option<usize> {
+    let mut out = 0usize;
+    let ok = unsafe { SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(cmd), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, Some(&mut out)) };
+    (ok.0 != 0).then_some(out)
+}
+
+/// Reads the keyboard layout and IME conversion state of `target` (falling back to the foreground window).
+pub fn input_state(target: isize) -> InputState {
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, GetKeyboardLayout, VK_CAPITAL};
+    unsafe {
+        let w = if target != 0 && IsWindow(Some(hwnd(target))).as_bool() { hwnd(target) } else { GetForegroundWindow() };
+        let caps = (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0;
+        if w.is_invalid() {
+            return InputState { primary_lang: 0x09, chinese_mode: false, caps };
+        }
+        let tid = GetWindowThreadProcessId(w, None);
+        let hkl = GetKeyboardLayout(tid);
+        let primary_lang = (hkl.0 as usize & 0x3FF) as u16;
+        let chinese_mode = if primary_lang == 0x04 {
+            let ime = ImmGetDefaultIMEWnd(w);
+            if !ime.is_invalid() {
+                let open = ime_control_query(ime, 0x0005); // IMC_GETOPENSTATUS
+                let conv = ime_control_query(ime, 0x0001); // IMC_GETCONVERSIONMODE
+                match (open, conv) {
+                    (Some(o), Some(c)) => o != 0 && (c & 1) != 0,
+                    (Some(o), None) => o != 0,
+                    (None, Some(c)) => (c & 1) != 0,
+                    (None, None) => true,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        InputState { primary_lang, chinese_mode, caps }
+    }
+}
+
+/// Toggles Chinese/English mode on a Chinese IME, or cycles keyboard layout otherwise.
+pub fn toggle_input_method(target: isize) {
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList};
+    unsafe {
+        let w = if target != 0 && IsWindow(Some(hwnd(target))).as_bool() { hwnd(target) } else { GetForegroundWindow() };
+        if w.is_invalid() {
+            return;
+        }
+        let tid = GetWindowThreadProcessId(w, None);
+        let hkl = GetKeyboardLayout(tid);
+        let primary_lang = (hkl.0 as usize & 0x3FF) as u16;
+        if primary_lang == 0x04 {
+            let ime = ImmGetDefaultIMEWnd(w);
+            if !ime.is_invalid() {
+                let open = ime_control_query(ime, 0x0005).unwrap_or(1);
+                let conv = ime_control_query(ime, 0x0001).unwrap_or(0);
+                let currently_zh = open != 0 && (conv & 1) != 0;
+                let mut res = 0usize;
+                if currently_zh {
+                    let next_conv = conv & !1;
+                    let _ = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(0x0002), LPARAM(next_conv as isize), SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, Some(&mut res));
+                } else {
+                    if open == 0 {
+                        let _ = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(0x0006), LPARAM(1), SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, Some(&mut res));
+                    }
+                    let next_conv = conv | 1;
+                    let _ = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(0x0002), LPARAM(next_conv as isize), SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, Some(&mut res));
+                }
+                return;
+            }
+        }
+        let count = GetKeyboardLayoutList(None);
+        if count > 1 {
+            let _ = PostMessageW(Some(w), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(0x0002 /* HKL_NEXT */));
+        }
+    }
+}
+
 /// Where a window ends up when it is dropped somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Landing {

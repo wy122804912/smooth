@@ -1,7 +1,9 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/wy122804912/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+
+本仓库是基于 [fursonek/smooth](https://github.com/fursonek/smooth) 的个人增强版，支持 Tools3000 共存、拼音搜索、输入法状态和 AI 灵动岛。详见[使用说明](docs/ZH_CUSTOM_ENHANCEMENTS.md)。更新仅来自 [wy122804912/smooth](https://github.com/wy122804912/smooth/releases)，确认后安装。
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -112,7 +114,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `smooth.exe` from the [latest release](https://github.com/wy122804912/smooth/releases/latest). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -156,11 +158,11 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
-| Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/wy122804912/smooth/releases) |
+| Weather | Chinese place names go to [Photon](https://photon.komoot.io). Other names and fallback searches go to [Open-Meteo](https://open-meteo.com), which also receives coordinates for forecasts. |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
+| AI plan limits | Optional custom HTTPS sources and, when enabled, Google Antigravity via the signed-in Windows or WSL CLI. |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
 pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and

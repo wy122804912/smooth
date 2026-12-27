@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+### Smooth 个人增强版
+
+- 基于原版 0.6.0，使用内置简体和繁体中文，无需外置汉化包。
+- 在设置的常规页开启 Tools3000 共存模式，开始按钮可调用搜索，并放行 Win+S、Win+V 和 Alt+Tab。
+- 支持拼音和首字母搜索、百度等搜索快捷词、输入法状态显示与切换，以及中文区县天气查询。
+- AI 灵动岛可轮换显示额度与重置时间，支持 Codex 任务状态和 T3 Code 授权提醒。Antigravity 用户可在 AI 额度设置中选择 Windows 或 WSL。
+- 自动检查仅访问 wy122804912/smooth 的正式发布，确认后安装。已有配置保留原开关，可在设置的关于页开启。
+
 ## 0.6.0
 
 ### New

@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Agy, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -70,6 +70,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Agy,
+    Codex,
     Agents,
     /// Is there a new version?
     Update,
@@ -83,6 +85,7 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    Input,
 }
 
 struct TrayMenu {
@@ -170,6 +173,8 @@ pub struct App {
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
+    agy_generation: u64,
+    codex_activity: Option<jobs::CodexActivity>,
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
@@ -291,6 +296,8 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            agy_generation: 0,
+            codex_activity: Some(Default::default()),
             agents_at: None,
             hover: None,
             pointer: None,
@@ -351,7 +358,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agy, Tick::Codex, Tick::Agents, Tick::Look, Tick::Input] {
             a.at(t, now);
         }
         a.arrived();
@@ -516,7 +523,7 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if (home && playing) || (bar && self.st.cfg.ai.pill && matches!(self.st.pill(), Pill::Codex | Pill::Agents)) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -555,6 +562,9 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.cfg.ai.pill && matches!(self.st.pill(), Pill::Codex | Pill::Agents) {
+                    self.dirty |= topic::PILL;
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
@@ -634,7 +644,7 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
+                if self.st.cfg.finds_files() && q.chars().count() >= 2 {
                     jobs::files(&self.link, q);
                 }
             }
@@ -674,7 +684,21 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.cfg.ai.pill || self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+            }
+            Tick::Agy => {
+                if self.st.cfg.ai.agy != Agy::Off && self.st.agy_status != crate::agy::Status::Checking {
+                    self.st.agy_status = crate::agy::Status::Checking;
+                    self.dirty |= topic::LIMITS;
+                    crate::agy::refresh(&self.link, self.st.cfg.ai.agy, self.agy_generation);
+                }
+            }
+            Tick::Codex => {
+                if self.st.cfg.ai.pill && self.st.cfg.ai.codex {
+                    if let Some(activity) = self.codex_activity.take() {
+                        jobs::codex_activity(&self.link, activity);
+                    }
+                }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -712,6 +736,10 @@ impl App {
                 if !ours && !self.soft && self.tray_menu.is_none() && self.panel().is_some_and(|p| matches!(p, What::Quick(_))) {
                     self.close(false);
                 }
+            }
+            Tick::Input => {
+                self.poll_input();
+                self.after(Tick::Input, 400);
             }
             Tick::TrayMenu => self.tray_foreground(true),
         }
@@ -751,7 +779,7 @@ impl App {
             }
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
-                if self.st.cfg.feeds.clipboard {
+                if self.st.cfg.records_clipboard() {
                     let _ = self.to.clips.send(());
                 }
             }
@@ -1084,7 +1112,7 @@ impl App {
                 self.dirty |= topic::SEARCH;
             }
             Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
+                if st.cfg.finds_files() && st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
@@ -1111,7 +1139,19 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
+            Msg::Agy(generation, status, plans) => {
+                if generation == self.agy_generation && st.cfg.ai.agy != Agy::Off {
+                    st.agy_status = status;
+                    st.accounts.retain(|p| !p.id.starts_with("agy:"));
+                    st.accounts.extend(plans);
+                    self.dirty |= topic::LIMITS;
+                    self.after(Tick::Agy, if status == crate::agy::Status::Login { 60_000 } else { 300_000 });
+                    self.limits();
+                }
+            }
+            Msg::Limits(mut accounts, found) => {
+                // The local readers and the CLI finish independently.
+                accounts.extend(st.accounts.iter().filter(|p| p.id.starts_with("agy:")).cloned());
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
@@ -1141,6 +1181,25 @@ impl App {
                 }
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
+            }
+            Msg::Codex(activity) => {
+                if st.cfg.ai.pill && st.cfg.ai.codex {
+                    let finished = activity.completed() && st.codex_started.is_some();
+                    if st.codex_started != activity.started() {
+                        st.codex_started = activity.started();
+                        self.dirty |= topic::PILL;
+                    }
+                    self.codex_activity = Some(activity);
+                    self.after(Tick::Codex, 4000);
+                    if finished && !self.quiet() && self.st.cfg.alerts.in_pill && self.st.toast.as_ref().is_none_or(|t| t.until <= Instant::now()) {
+                        self.say("Codex", tr("Finished"));
+                        if let Some(t) = &mut self.st.toast {
+                            t.to = To::Codex;
+                        }
+                    }
+                } else {
+                    self.codex_activity = Some(Default::default());
+                }
             }
             Msg::Agents(now) => {
                 if now != st.agents {
@@ -1312,11 +1371,12 @@ impl App {
         let win_only = !self.run.trial && self.game && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
-        let alt_tab = !self.run.trial && g.alt_tab;
+        keys::TOOLS3000.store(g.tools3000, Relaxed);
+        let alt_tab = !self.run.trial && self.st.cfg.switches_windows();
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
-        let clips = g.clips_key && self.st.cfg.feeds.clipboard;
+        let clips = g.clips_key && self.st.cfg.records_clipboard();
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
         if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
@@ -1621,6 +1681,10 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
+        if what == What::Start && self.st.cfg.general.tools3000 && wins::tools3000_search() {
+            self.close(false);
+            return;
+        }
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
             Some(p) => p.monitor,
@@ -2103,6 +2167,19 @@ impl App {
 
     // Settings and files.
 
+    fn poll_input(&mut self) {
+        let fg = wins::foreground();
+        if fg != 0 && wins::pid(util::hwnd(fg)) != std::process::id() {
+            self.st.last_fg = fg;
+        }
+        let target = if self.st.last_fg != 0 && wins::exists(self.st.last_fg) { self.st.last_fg } else { fg };
+        let next = wins::input_state(target);
+        if next != self.st.input {
+            self.st.input = next;
+            self.dirty |= topic::CLOCK;
+        }
+    }
+
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -2134,13 +2211,13 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.tools3000, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.records_clipboard(), c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
         }
-        if !now.alerts.shots || !now.feeds.clipboard {
+        if !now.alerts.shots || !now.records_clipboard() {
             self.drop_shot();
         }
         if was.weather.town != now.weather.town {
@@ -2159,6 +2236,23 @@ impl App {
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
+        }
+        if (was.ai.pill, was.ai.codex) != (now.ai.pill, now.ai.codex) {
+            self.st.codex_started = None;
+            if self.codex_activity.is_some() {
+                self.codex_activity = Some(Default::default());
+            }
+            self.after(Tick::Codex, 0);
+        }
+        if was.ai.agy != now.ai.agy {
+            self.agy_generation += 1;
+            self.cancel(Tick::Agy);
+            self.st.agy_status = crate::agy::Status::Off;
+            self.st.accounts.retain(|p| !p.id.starts_with("agy:"));
+            self.used_up.retain(|(id, _, _), _| !id.starts_with("agy:"));
+            if now.ai.agy != Agy::Off {
+                self.after(Tick::Agy, 0);
+            }
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);

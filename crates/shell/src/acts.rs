@@ -202,6 +202,17 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::Codex => {
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Codex) {
+                    self.st.toast = None;
+                    self.dirty |= topic::NOTES;
+                }
+                if let Some(w) = self.st.wins.iter().find(|w| w.exe.rsplit('\\').next().is_some_and(|s| s.eq_ignore_ascii_case("Codex.exe"))) {
+                    self.act(Act::Window(w.hwnd), at);
+                } else {
+                    self.open(What::Widget(smooth_core::config::Island::Ai), Some(at.monitor), Some(at.from));
+                }
+            }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
@@ -405,6 +416,10 @@ impl App {
                     self.dirty |= topic::UPDATE;
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
+            }
+            Act::ToggleInput => {
+                wins::toggle_input_method(self.st.last_fg);
+                self.after(Tick::Input, 80);
             }
             Act::ColorPicker => {
                 self.close(false);

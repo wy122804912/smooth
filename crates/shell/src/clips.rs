@@ -69,7 +69,7 @@ impl App {
                 return;
             }
         }
-        if !self.st.cfg.feeds.clipboard {
+        if !self.st.cfg.records_clipboard() {
             return;
         }
         let shot = c.picture.is_some_and(|p| p.shot);

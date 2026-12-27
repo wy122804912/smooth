@@ -56,6 +56,7 @@ pub enum Msg {
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
+    Agy(u64, crate::agy::Status, Vec<Plan>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -63,6 +64,7 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    Codex(CodexActivity),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -327,9 +329,31 @@ pub fn weather(link: &Link, t: &Town) {
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.
     let lang = smooth_core::i18n::language_code().split('-').next().unwrap_or("en");
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
+    let name = name.trim().to_string();
+    let han = feeds::contains_han(&name);
+    let queries = feeds::place_queries(&name);
     let link = link.clone();
-    thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
+    thread("towns", move || {
+        let mut list = Vec::new();
+        // Open-Meteo stores many Chinese counties only under their pinyin name, so a Chinese name is
+        // looked up in OpenStreetMap (Photon) first; the weather itself still comes from Open-Meteo.
+        if han {
+            for q in queries {
+                let url = format!("https://photon.komoot.io/api/?limit=6&osm_tag=place&q={}", smooth_core::search::encode(&q));
+                if let Ok(j) = os::web::get(&url) {
+                    list = feeds::photon_towns(&j);
+                    if !list.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        if list.is_empty() {
+            let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(&name));
+            list = os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default();
+        }
+        link.send(Msg::Towns(list));
+    });
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {
@@ -486,8 +510,7 @@ fn claude_app(f: Dated) -> Option<Plan> {
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
 }
-fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
-    use std::io::{Read, Seek, SeekFrom};
+fn recent_sessions(root: PathBuf) -> Vec<(i64, PathBuf)> {
     // Year, month, day: the newest folders are the last ones by name.
     let newest = |p: &PathBuf| {
         let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -499,7 +522,11 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.truncate(5);
-    usage::newest_codex(&files, since, |f| {
+    files
+}
+fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+    use std::io::{Read, Seek, SeekFrom};
+    usage::newest_codex(&recent_sessions(root), since, |f| {
         // The limits are repeated all the time, so the end of the file is enough.
         let mut f = std::fs::File::open(f).ok()?;
         let len = f.metadata().ok()?.len();
@@ -508,6 +535,84 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
         f.read_to_end(&mut b).ok()?;
         Some(b)
     })
+}
+
+/// Only lifecycle events affect the pill. Never display prompts, commands or responses.
+#[derive(Default)]
+pub struct CodexActivity {
+    sessions: Vec<Session>,
+}
+
+struct Session {
+    path: PathBuf,
+    len: u64,
+    started: Option<Instant>,
+    completed: bool,
+}
+
+impl CodexActivity {
+    pub fn started(&self) -> Option<Instant> {
+        self.sessions.iter().filter_map(|s| s.started).min()
+    }
+
+    pub fn completed(&self) -> bool {
+        self.sessions.iter().any(|s| s.completed)
+    }
+
+    fn refresh(&mut self, files: Vec<(i64, PathBuf)>, now: i64) {
+        use std::io::{Read, Seek, SeekFrom};
+        let old = std::mem::take(&mut self.sessions);
+        self.sessions = files
+            .into_iter()
+            .filter(|(stamp, _)| now - stamp < 900)
+            .filter_map(|(_, path)| {
+                let mut f = std::fs::File::open(&path).ok()?;
+                let len = f.metadata().ok()?.len();
+                let prev = old.iter().find(|s| s.path == path && s.len <= len);
+                let offset = prev.map_or(0, |s| s.len).max(len.saturating_sub(256 * 1024));
+                let mut session = Session { path, len: offset, started: prev.and_then(|s| s.started), completed: false };
+                if len > offset {
+                    f.seek(SeekFrom::Start(offset)).ok()?;
+                    let mut bytes = Vec::new();
+                    f.take(len - offset).read_to_end(&mut bytes).ok()?;
+                    for line in bytes.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")) {
+                        session.len += line.len() as u64;
+                        if let Some(event) = lifecycle(line) {
+                            session.completed |= event == "task_complete" && prev.is_some_and(|s| s.started.is_some());
+                            session.started = (event == "task_started").then(Instant::now);
+                        }
+                    }
+                }
+                Some(session)
+            })
+            .collect();
+    }
+}
+
+fn lifecycle(line: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(line).ok()?;
+    if !["task_started", "task_complete", "turn_aborted"].iter().any(|key| text.contains(key)) {
+        return None;
+    }
+    let event: serde_json::Value = serde_json::from_str(text).ok()?;
+    if event["type"] != "event_msg" {
+        return None;
+    }
+    match event["payload"]["type"].as_str()? {
+        "task_started" => Some("task_started"),
+        "task_complete" => Some("task_complete"),
+        "turn_aborted" => Some("turn_aborted"),
+        _ => None,
+    }
+}
+
+pub fn codex_activity(link: &Link, mut activity: CodexActivity) {
+    let link = link.clone();
+    thread("codex activity", move || {
+        let files = codex_home().map(|p| recent_sessions(p.join("sessions"))).unwrap_or_default();
+        activity.refresh(files, os::util::now());
+        link.send(Msg::Codex(activity));
+    });
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
@@ -536,4 +641,45 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn codex_reads_complete_events_incrementally() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("smooth-activity-{}.jsonl", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let mut activity = CodexActivity::default();
+        let files = || vec![(100, path.clone())];
+        let event = |name: &str| serde_json::json!({"type":"event_msg","payload":{"type":name}});
+        writeln!(file, "{}", event("task_complete")).unwrap();
+        write!(file, "{}", event("task_started")).unwrap();
+        activity.refresh(files(), 100);
+        assert!(!activity.completed() && activity.started().is_none());
+        writeln!(file).unwrap();
+        activity.refresh(files(), 101);
+        let start = activity.started().unwrap();
+        writeln!(file, "{}", event("token_count")).unwrap();
+        activity.refresh(files(), 102);
+        assert_eq!(activity.started(), Some(start));
+        writeln!(file, "{}", event("turn_aborted")).unwrap();
+        activity.refresh(files(), 103);
+        assert!(!activity.completed() && activity.started().is_none());
+        writeln!(file, "{}", event("task_started")).unwrap();
+        activity.refresh(files(), 104);
+        writeln!(file, "{}", event("task_complete")).unwrap();
+        activity.refresh(files(), 105);
+        assert!(activity.completed() && activity.started().is_none());
+        activity.refresh(files(), 106);
+        assert!(!activity.completed());
+        writeln!(file, "{}", event("task_started")).unwrap();
+        activity.refresh(files(), 107);
+        activity.refresh(files(), 1001);
+        assert!(activity.started().is_none());
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
 }

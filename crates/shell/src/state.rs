@@ -193,6 +193,7 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    Codex,
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -230,6 +231,7 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    ToggleInput,
     Quit,
     RestartExplorer,
 }
@@ -280,6 +282,7 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    Codex,
     Update,
 }
 
@@ -334,6 +337,8 @@ pub struct Shot {
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
+    Codex,
+    Limits,
     Volume,
     Toast,
     Shot,
@@ -393,6 +398,7 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    pub codex_started: Option<Instant>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -406,6 +412,7 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
+    pub agy_status: crate::agy::Status,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -434,6 +441,8 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub input: os::wins::InputState,
+    pub last_fg: isize,
 }
 
 impl State {
@@ -454,6 +463,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            codex_started: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -491,6 +501,7 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
+            agy_status: Default::default(),
             found: Default::default(),
             github: vec![],
             update: Update::default(),
@@ -514,6 +525,8 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            input: os::wins::InputState::default(),
+            last_fg: 0,
         }
     }
     pub fn today(&self) -> Date {
@@ -604,19 +617,34 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.cfg.ai.pill && self.busy_agents().iter().any(|a| a.phase.waits()) {
+            Pill::Agents
         } else if self.timer.is_some() {
             Pill::Timer
+        } else if self.cfg.ai.pill && self.codex_started.is_some() {
+            Pill::Codex
+        } else if self.cfg.ai.pill && !self.busy_agents().is_empty() {
+            Pill::Agents
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
+        } else if self.cfg.ai.pill && self.pill_plan().is_some() {
+            Pill::Limits
         } else if self.track.is_some() {
             Pill::Media
         } else {
             Pill::Idle
         }
+    }
+    /// Rotate visible accounts each minute. Never promote a panel-only or hidden account.
+    pub fn pill_plan(&self) -> Option<&Plan> {
+        let seats = smooth_core::usage::seats(&self.cfg.ai, &self.accounts);
+        let plans: Vec<_> = self.accounts.iter().zip(seats).filter_map(|(p, seat)| (seat == smooth_core::config::Seat::Bar && !p.windows.is_empty()).then_some(p)).collect();
+        let index = (self.now / 60) as usize;
+        plans.get(index.checked_rem(plans.len())?).copied()
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
@@ -686,6 +714,23 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
+    fn ai_pill_respects_visibility_and_prioritizes_requests() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.accounts = vec![Plan { id: "a".into(), windows: vec![smooth_core::usage::Window { label: String::new(), used: 1.0, resets_at: 0, length: 18000 }], ..Default::default() }];
+        assert_eq!(st.pill(), Pill::Idle);
+        st.cfg.ai.pill = true;
+        assert_eq!(st.pill(), Pill::Limits);
+        st.cfg.ai.accounts.insert("a".into(), smooth_core::config::Seat::Hidden);
+        assert_eq!(st.pill(), Pill::Idle);
+        st.codex_started = Some(Instant::now());
+        assert_eq!(st.pill(), Pill::Codex);
+        st.cfg.alerts.agents = Agents::Needed;
+        st.agents = Some(vec![Agent { id: "1".into(), title: "test".into(), project: String::new(), run: String::new(), phase: Phase::Approval }]);
+        assert_eq!(st.pill(), Pill::Agents);
+        st.volume_until = Some(Instant::now() + Duration::from_secs(1));
+        assert_eq!(st.pill(), Pill::Volume);
     }
     #[test]
     fn a_holiday_lasts_all_day() {

@@ -15,6 +15,7 @@ macro_rules! choice {
     };
 }
 
+choice!(Agy { Off, Windows, Wsl });
 choice!(Edge { Bottom, Top });
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
@@ -56,7 +57,7 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(Engine { Google, DuckDuckGo, Bing, Brave, Baidu });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -76,6 +77,7 @@ impl Engine {
             Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
             Engine::Bing => "https://www.bing.com/search?q=",
             Engine::Brave => "https://search.brave.com/search?q=",
+            Engine::Baidu => "https://www.baidu.com/s?wd=",
         };
         format!("{base}{}", crate::search::encode(q))
     }
@@ -85,6 +87,13 @@ impl Engine {
             Engine::DuckDuckGo => "DuckDuckGo",
             Engine::Bing => "Bing",
             Engine::Brave => "Brave",
+            Engine::Baidu => {
+                if crate::i18n::language_code().starts_with("zh-") {
+                    "百度"
+                } else {
+                    "Baidu"
+                }
+            }
         }
     }
 }
@@ -152,6 +161,7 @@ pub struct General {
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
+    pub tools3000: bool,
     pub win_key: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
@@ -292,6 +302,9 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Opt in to querying the signed-in Antigravity CLI.
+    pub agy: Agy,
+    pub pill: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -309,6 +322,7 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
+            tools3000: false,
             win_key: true,
             alt_tab: true,
             media_keys: true,
@@ -392,7 +406,19 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            claude: true,
+            codex: true,
+            agy: Agy::Off,
+            pill: false,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -405,6 +431,17 @@ impl Ai {
     }
 }
 impl Config {
+    // Coexistence temporarily overrides preferences without destroying them.
+    pub fn records_clipboard(&self) -> bool {
+        self.feeds.clipboard && !self.general.tools3000
+    }
+    pub fn finds_files(&self) -> bool {
+        self.search.files && !self.general.tools3000
+    }
+    pub fn switches_windows(&self) -> bool {
+        self.general.alt_tab && !self.general.tools3000
+    }
+
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
         let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
@@ -445,7 +482,9 @@ impl Config {
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
-        if crate::i18n::find(&self.general.language).is_none() {
+        if self.general.language == "zh" {
+            self.general.language = "zh-cn".into();
+        } else if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
         }
         let mut seen = std::collections::HashSet::new();
@@ -521,12 +560,37 @@ mod tests {
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
+    fn checks_for_personal_releases_unless_disabled() {
+        assert!(Config::default().general.updates);
+        assert!(!Config::parse("[general]\nupdates = false").general.updates);
+    }
+    #[test]
+    fn agy_is_opt_in() {
+        let mut cfg = Config::parse("[ai]\ncodex = false");
+        assert!(cfg.ai.agy == Agy::Off && !cfg.ai.codex);
+        cfg.ai.agy = Agy::Wsl;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+    }
+    #[test]
+    fn coexistence_preserves_preferences() {
+        let mut cfg = Config::parse("[general]\nwin_key = true");
+        assert!(!cfg.general.tools3000 && !cfg.ai.pill);
+        assert!(cfg.records_clipboard() && cfg.finds_files() && cfg.switches_windows());
+        cfg.general.tools3000 = true;
+        cfg.ai.pill = true;
+        cfg = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        assert!(cfg.ai.pill && !cfg.records_clipboard() && !cfg.finds_files() && !cfg.switches_windows());
+        cfg.general.tools3000 = false;
+        assert!(cfg.records_clipboard() && cfg.finds_files() && cfg.switches_windows());
+    }
+    #[test]
     fn languages_round_trip() {
         for lang in ["auto", "en", "pl", "ru"] {
             let c = Config::parse(&format!("[general]\nlanguage = \"{lang}\"\n"));
             assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
             assert_eq!(c.general.language, lang);
         }
+        assert_eq!(Config::parse("[general]\nlanguage = \"zh\"\n").general.language, "zh-cn");
         assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, "auto");
     }
     #[test]

@@ -40,6 +40,7 @@ pub enum Key {
 /// Handle standalone Win while leaving Win combinations to Windows.
 pub static WIN_ONLY: AtomicBool = AtomicBool::new(false);
 pub static WIN: AtomicBool = AtomicBool::new(false);
+pub static TOOLS3000: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
@@ -110,6 +111,7 @@ struct Verdict {
 struct On {
     win_only: bool,
     win: bool,
+    tools3000: bool,
     alt_tab: bool,
     volume: bool,
     clips: bool,
@@ -279,6 +281,7 @@ impl Machine {
                     0x42 if !self.shift => Some(Key::Tray),
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
                     // Win+Shift+S is a screenshot and stays with Windows.
+                    0x53 if on.tools3000 => None,
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
                 };
@@ -348,6 +351,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     win: WIN.load(Relaxed),
+                    tools3000: TOOLS3000.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
@@ -436,7 +440,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, tools3000: false, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -458,8 +462,18 @@ mod tests {
         }
     }
     #[test]
+    fn tools3000_keeps_its_shortcuts() {
+        let on = On { tools3000: true, clips: false, alt_tab: false, ..ALL };
+        for (modifier, key) in [(LWIN, VK_S.0), (LWIN, VK_V.0), (ALT, TAB)] {
+            let chord = [(modifier, true), (key, true), (key, false), (modifier, false)];
+            assert!(run(&mut Machine::default(), &on, &chord).iter().all(|v| *v == Verdict::default()));
+        }
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (VK_A.0, true)])[1].key, Some(Key::Quick));
+    }
+    #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, tools3000: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -508,7 +522,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, tools3000: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });

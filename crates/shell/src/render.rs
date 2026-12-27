@@ -88,6 +88,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "agy" => {
+            st.cfg.ai.agy = smooth_core::config::Agy::Wsl;
+            st.agy_status = crate::agy::Status::Ready;
+            let now = os::util::now();
+            st.accounts = [("Gemini", 35.0, 22.0), ("Claude/GPT", 84.0, 65.0)]
+                .into_iter()
+                .map(|(group, short, week)| Plan {
+                    id: format!("agy:{group}"),
+                    maker: "Antigravity".into(),
+                    name: format!("AGY · {group}"),
+                    windows: vec![
+                        Window { label: String::new(), used: short, length: 18000, resets_at: now + 7200 },
+                        Window { label: String::new(), used: week, length: 604800, resets_at: now + 172800 },
+                    ],
+                    seen: now,
+                    spare: 0,
+                })
+                .collect();
+            What::Widget(Island::Ai)
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -213,6 +233,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
+            Some(("settings", "tools3000")) => {
+                st.cfg.general.tools3000 = true;
+                What::Settings(Page::General)
+            }
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
@@ -222,6 +246,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "limits" => {
+                        st.cfg.ai.pill = true;
+                        st.events.clear();
+                        st.own.clear();
+                    }
+                    "codex" => {
+                        st.cfg.ai.pill = true;
+                        st.codex_started = Some(Instant::now());
+                    }
+                    "approval" => {
+                        st.cfg.ai.pill = true;
+                        st.agents = Some(vec![agent("Smooth", Phase::Approval)]);
+                    }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}

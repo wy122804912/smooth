@@ -21,7 +21,38 @@ pub fn fold(c: char) -> char {
 }
 
 /// Higher is better; `None` when `query` does not match. Every query word must match somewhere.
+/// For Chinese names, also matches offline pinyin syllables and mixed pinyin initials.
 pub fn score(query: &str, name: &str) -> Option<i32> {
+    let direct = direct_score(query, name);
+    let q_trim = query.trim();
+    if q_trim.is_empty() || !q_trim.is_ascii() || !q_trim.bytes().any(|c| c.is_ascii_alphabetic()) || !crate::feeds::contains_han(name) {
+        return direct;
+    }
+    let words = crate::pinyin::to_pinyin_words(name);
+    let py = direct_score(q_trim, &words).map(|s| s - 20);
+    let compacted_py = words.replace(' ', "");
+    let compact_q: String = q_trim.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
+    let py_joined = if compact_q.len() >= 2 && compacted_py.starts_with(&compact_q) {
+        Some(740 + compact_q.len() as i32 * 4 - (compacted_py.len() as i32) / 6)
+    } else if compact_q.len() >= 2 && compacted_py.contains(&compact_q) {
+        Some(520 + compact_q.len() as i32 * 4 - (compacted_py.len() as i32) / 6)
+    } else {
+        None
+    };
+    let initials = crate::pinyin::to_initials(name);
+    let init = if compact_q == initials {
+        Some(760)
+    } else if initials.starts_with(&compact_q) {
+        Some(620 + compact_q.len() as i32 * 4)
+    } else if compact_q.len() >= 2 && initials.contains(&compact_q) {
+        Some(460 + compact_q.len() as i32 * 4)
+    } else {
+        None
+    };
+    direct.max(py).max(py_joined).max(init)
+}
+
+fn direct_score(query: &str, name: &str) -> Option<i32> {
     let name: Vec<char> = name.chars().collect();
     let low: Vec<char> = name.iter().map(|&c| fold(c)).collect();
     let start = |i: usize| i == 0 || !low[i - 1].is_alphanumeric() || (name[i].is_uppercase() && name[i - 1].is_lowercase()) || (low[i].is_ascii_digit() && !low[i - 1].is_ascii_digit());
@@ -91,8 +122,14 @@ pub fn shortcut(query: &str) -> Option<(&'static str, String)> {
     let (name, base) = match key.to_lowercase().as_str() {
         "yt" => ("YouTube", "https://www.youtube.com/results?search_query="),
         "gh" => ("GitHub", "https://github.com/search?q="),
-        "wiki" | "w" => ("Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
-        "maps" => ("Google Maps", "https://www.google.com/maps/search/"),
+        "wiki" | "w" | "维基" => {
+            ("Wikipedia", if crate::i18n::language_code().starts_with("zh-") { "https://zh.wikipedia.org/w/index.php?search=" } else { "https://en.wikipedia.org/w/index.php?search=" })
+        }
+        "maps" | "地图" => ("Google Maps", "https://www.google.com/maps/search/"),
+        "bd" | "baidu" | "百度" => ("百度", "https://www.baidu.com/s?wd="),
+        "bili" | "bl" | "b站" | "哔哩哔哩" => ("哔哩哔哩", "https://search.bilibili.com/all?keyword="),
+        "zh" | "zhihu" | "知乎" => ("知乎", "https://www.zhihu.com/search?type=content&q="),
+        "bing" | "必应" => ("Bing", "https://www.bing.com/search?q="),
         "so" => ("Stack Overflow", "https://stackoverflow.com/search?q="),
         "crates" => ("crates.io", "https://crates.io/search?q="),
         _ => return None,
@@ -116,7 +153,7 @@ pub fn as_url(q: &str) -> Option<String> {
     let host = q.split(['/', '?', '#']).next()?;
     let (host, port) = host.split_once(':').unwrap_or((host, "443"));
     let tld = host.rsplit('.').next()?.to_ascii_lowercase();
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
+    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs", "cn"];
     (host.contains('.') && !host.starts_with('.') && !host.contains('@') && port.parse::<u16>().is_ok() && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
@@ -161,6 +198,22 @@ mod tests {
             assert_eq!(as_url(q), None, "{q}");
         }
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
+        assert_eq!(shortcut("bd rust").unwrap(), ("百度", "https://www.baidu.com/s?wd=rust".into()));
+        assert_eq!(shortcut("bili 教程").unwrap().0, "哔哩哔哩");
+        assert_eq!(shortcut("zh smooth").unwrap(), ("知乎", "https://www.zhihu.com/search?type=content&q=smooth".into()));
+        assert_eq!(as_url("gov.cn").as_deref(), Some("https://gov.cn"));
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
+    }
+    #[test]
+    fn pinyin_matches_chinese_apps() {
+        let apps = ["微信", "钉钉", "腾讯会议", "网易云音乐", "任务管理器", "VS Code"];
+        assert_eq!(best("wx", &apps), Some("微信"));
+        assert_eq!(best("weixin", &apps), Some("微信"));
+        assert_eq!(best("wyyyy", &apps), Some("网易云音乐"));
+        assert_eq!(best("rwglq", &apps), Some("任务管理器"));
+        assert_eq!(best("txhy", &apps), Some("腾讯会议"));
+        assert_eq!(best("dd", &apps), Some("钉钉"));
+        assert_eq!(best("vsc", &apps), Some("VS Code"));
+        assert!(score("微信", "微信").unwrap() > score("wx", "微信").unwrap());
     }
 }

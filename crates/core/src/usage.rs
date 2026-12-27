@@ -71,6 +71,16 @@ impl Window {
 }
 
 impl Plan {
+    /// Real plan-wide five-hour and weekly windows, with no duplicate for single-limit plans.
+    pub fn summary(&self, now: i64, fallback: Number) -> Vec<Window> {
+        let windows: Vec<_> = [5 * 3600, 7 * DAY].into_iter().filter_map(|length| self.windows.iter().find(|w| w.label.is_empty() && w.length == length)).map(|w| w.current(now)).collect();
+        if windows.is_empty() {
+            self.main(fallback, now).into_iter().collect()
+        } else {
+            windows
+        }
+    }
+
     /// The one number that stands for the whole plan.
     pub fn main(&self, which: Number, now: i64) -> Option<Window> {
         // A limit on everything says more than one on a single model.
@@ -223,6 +233,42 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     })
 }
 
+/// Each Antigravity model group has its own limits. Never mix a third-party
+/// model group with a direct subscription to the same provider.
+pub fn agy(json: &str, seen: i64) -> Vec<Plan> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    if v.get("status").is_some_and(|s| s != "SUCCESS") || v.pointer("/command/name").is_some_and(|s| s != "usage") {
+        return vec![];
+    }
+    let Some(groups) = v.pointer("/command/data/groups").and_then(Value::as_array) else { return vec![] };
+    let mut plans = Vec::new();
+    for group in groups {
+        let Some(name) = group["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let Some(buckets) = group["buckets"].as_array() else { continue };
+        let mut windows = Vec::new();
+        for b in buckets {
+            let length = match b["window"].as_str() {
+                Some("5h") => 5 * 3600,
+                Some("weekly") => 7 * DAY,
+                _ => continue,
+            };
+            let Some(left) = num(b, &["remaining_fraction"]).filter(|n| (0.0..=1.0).contains(n)) else { continue };
+            let resets_at = b.get("reset_time").and_then(moment).unwrap_or(0);
+            windows.push(Window { label: String::new(), length, used: ((1.0 - left) * 100.0) as f32, resets_at });
+        }
+        if !windows.is_empty() {
+            windows.sort_by_key(|w| w.length);
+            let label = match name {
+                "Gemini Models" | "Gemini models" => "Gemini",
+                "Claude and GPT models" | "Claude and GPT Models" => "Claude/GPT",
+                other => other,
+            };
+            plans.push(Plan { id: format!("agy:{label}"), name: format!("AGY · {label}"), maker: "Antigravity".into(), windows, seen, spare: 0 });
+        }
+    }
+    plans
+}
+
 /// One of the files in which T3 Code keeps what it knows about a provider.
 pub fn t3(json: &str) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -303,6 +349,48 @@ mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
+    }
+    #[test]
+    fn pill_summary_uses_real_limits() {
+        let week = win(70.0, 500, 7 * DAY);
+        let short = win(90.0, 100, 18000);
+        let mut plan = Plan { windows: vec![week.clone()], ..Default::default() };
+        assert_eq!(plan.summary(150, Number::Fullest), std::slice::from_ref(&week));
+        plan.windows.push(short.clone());
+        plan.windows.push(Window { label: "model".into(), used: 99.0, ..short.clone() });
+        assert_eq!(plan.summary(150, Number::Fullest), [short.current(150), week]);
+        plan.windows = vec![win(50.0, 0, 3600)];
+        assert_eq!(plan.summary(150, Number::Fullest), plan.windows);
+    }
+    #[test]
+    fn agy_groups_and_reset_times() {
+        let plans = agy(
+            r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":0.25,"reset_time":"1970-01-02T00:00:00Z"},
+                {"window":"5h","remaining_fraction":0,"reset_time":"1970-01-01T03:00:00+02:00"}]},
+            {"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1}]}
+        ]}}}"#,
+            20,
+        );
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].id, "agy:Gemini");
+        assert_eq!(plans[0].windows, [win(100.0, 3600, 18000), win(75.0, DAY, 7 * DAY)]);
+        assert_eq!(plans[1].windows, [win(0.0, 0, 18000)]);
+        assert_eq!(plans[0].windows[0].current(3600).used, 0.0);
+        assert_eq!(plans[0].summary(100, Number::Fullest).len(), 2);
+    }
+    #[test]
+    fn agy_does_not_invent_missing_percentages() {
+        assert!(agy("not json", 0).is_empty());
+        assert!(agy(
+            r#"{"command":{"data":{"groups":[{"name":"A","buckets":[
+            {"window":"weekly","remaining_count":4},{"window":"5h","remaining_fraction":-1},
+            {"window":"5h","remaining_fraction":"NaN"},{"window":"daily","remaining_fraction":0.5}
+        ]}]}}}"#,
+            0
+        )
+        .is_empty());
     }
     #[test]
     fn reads_claude() {

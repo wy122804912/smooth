@@ -1,0 +1,34 @@
+# Smooth 本地增强维护说明
+
+基于 fursonek/smooth 0.6.0（f8599a8）。翻译、中文日期和快速添加、输入法合成绘制、显示桌面组件均使用上游实现。不再维护外部词典与热重载入口。
+
+- `core/src/config.rs` 将旧语言代码 zh 映射到 zh-cn，提供百度选项。新配置默认检查 [个人版 Release](https://github.com/wy122804912/smooth/releases/latest)，已有配置保留原开关。可在「设置 → 关于」中开启。点击更新后校验下载大小、SHA-256 和程序版本，启动失败时尝试回滚。
+- `core/src/pinyin.rs` 和 `core/src/search.rs` 实现离线拼音、首字母和搜索快捷词。文件查询仍由 Windows 索引处理。拼音数据来自 [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)，见 [MIT 许可](PINYIN-DATA-LICENSE.txt)。
+- `platform/src/wins.rs` 读写输入状态，Shell 每 400 ms 轮询，点击后提前刷新。输入法提示词条随上游各语言文件编译。
+- `core/src/feeds.rs` 和 `shell/src/jobs.rs` 保留中文地名拆分与 Photon 查询，未命中时使用原版 Open-Meteo 查询。
+
+以上源码路径均相对于 crates。
+
+## 构建与验证
+
+升级时运行 `cargo test --workspace --locked` 和 `cargo build --release --locked`，并用 `smooth.exe --try` 手动检查输入状态、多屏任务栏和中文搜索。
+
+## 与 Tools3000 共存
+
+`general.tools3000` 默认关闭。Smooth 查找 Tools3000_MessageWindow 并校验进程名，将托盘搜索命令 WM_COMMAND 1005 投递给现有窗口。以后升级 Tools3000 时核对 TrayMenuId::Search 和 MessageWindowProc。命令投递成功并不保证搜索窗口实际出现。不会修改 Tools3000 文件或模拟键盘。
+
+## AI 胶囊
+
+`ai.pill` 默认关闭。额度复用 Plan、Seat 和原版面板。Codex 任务监听还要求 `ai.codex` 开启，复用原版会话目录发现逻辑，最多检查最近 5 份文件，单文件每次读取末尾最多 256 KiB，跟踪完整行偏移。只根据 event_msg 下的 task_started、task_complete 和 turn_aborted 更新状态。T3 的授权和回答事件沿用原有本地读取机制。
+
+离屏预览使用 `smooth.exe --render pill-limits limits.png zh-cn`，另支持 pill-codex、pill-approval、settings-general 和 settings-ai。
+
+## Google Antigravity 额度
+
+在「设置 → AI 额度 → 数据来源 → Antigravity (agy)」选择 WSL 或 Windows。默认关闭，配置项为 [ai] 下的 agy，允许 off、wsl 和 windows。
+
+- WSL 通过默认发行版的默认用户运行 `wsl.exe --cd ~ --exec ./.gemini/bin/agy usage --json`，不依赖交互式 PATH。第一次使用时先在对应的 WSL 终端运行 `~/.gemini/bin/agy` 并按提示登录。桌面应用与 CLI 的登录状态可能不同。启用后定时检查可能会启动 WSL。
+- Windows 先查找 %LOCALAPPDATA%\agy\bin\agy.exe，再查找 PATH 中的绝对目录。仅安装桌面应用不会自动提供 agy.exe。
+- 由[官方 CLI](https://antigravity.google/docs/cli/commands/usage)联网查询，每次完成后间隔 5 分钟，未登录时隔 1 分钟重试，15 秒超时。Smooth 不读取登录令牌，不保存命令输出。
+- Gemini 和 Claude/GPT 按实际返回的模型组分别展示百分比。没有返回重置时间时省略倒计时。若要在灵动岛轮换某一组，请在「账户」中将该组设为「任务栏」，并打开 AI 灵动岛增强。
+- 执行 `smooth.exe --render agy agy.png zh-cn` 可离屏查看模拟额度界面。

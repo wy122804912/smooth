@@ -118,11 +118,15 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
+                        To::Codex => Act::Codex,
                         To::Update => Act::Open(What::Update),
                     },
                 )
             }
+            Pill::Limits => (format!("{} · {}", tr("AI limits"), st.pill_plan()?.name), Act::Toggle(What::Widget(Island::Ai))),
+            Pill::Codex => (format!("Codex · {}", tr("At work")), Act::Codex),
             Pill::Agents => match st.busy_agents()[..] {
+                [a, ..] if st.cfg.ai.pill && a.phase.waits() => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
@@ -308,6 +312,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
+                }
+            });
+            let ime_label = st.input.label(smooth_core::i18n::language_code().starts_with("zh-"));
+            let ime_detail = if st.input.caps { format!("{ime_label}, {}", tr("Caps Lock")) } else { ime_label.to_string() };
+            chunk(f, tr("Input method"), ime_detail, Act::ToggleInput, &mut |f| {
+                f.sized(ime_label, "ZH", 12.5, 600, if st.input.is_chinese_mode() { c.text } else { c.dim });
+                if st.input.caps {
+                    f.gap(3.0);
+                    f.text("A", 11.5, 700, c.warn);
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
@@ -552,9 +565,65 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+fn activity(f: &mut Flow, st: &State, waits: bool) {
+    let c = f.c;
+    let step = if st.look.animations { utc(st) % 3 } else { 1 };
+    f.add(20.0, |ui, r| {
+        for i in 0..3 {
+            let on = i == step || waits;
+            let color = if waits {
+                c.warn
+            } else if on {
+                c.accent
+            } else {
+                c.track
+            };
+            ui.p.circle(r.x + 3.0 + i as f32 * 7.0, r.cy(), if on { 3.0 } else { 2.0 }, color);
+        }
+    });
+    f.gap(8.0);
+}
+
+fn pill_limits(f: &mut Flow, st: &State) {
+    let Some(plan) = st.pill_plan() else { return };
+    let (now, c) = (utc(st), f.c);
+    f.gap(14.0);
+    let name = f.sh.measure(&plan.name, 12.5, 600, None).0.ceil().min(100.0) + 2.0;
+    f.add(name, |ui, r| ui.text(&plan.name, r, 12.5, 600, c.text));
+    for w in plan.summary(now, st.cfg.ai.number) {
+        let label = if w.length == 18000 && w.label.is_empty() { span(w.length).split_whitespace().next().unwrap_or("5h").to_owned() } else { super::widgets::window_name(&w) };
+        let top = format!("{label} {}", limit(&st.cfg.ai, w.used));
+        let bottom = match w.resets_at {
+            0 => String::new(),
+            reset if reset > now => format!("↻ {}", span(reset - now)),
+            _ => tr("just reset").to_owned(),
+        };
+        let width = f.sh.measure(&top, 12.0, 600, None).0.max(f.sh.measure(&bottom, 11.0, 400, None).0).ceil().clamp(70.0, 135.0);
+        f.gap(11.0);
+        f.add(width + 2.0, |ui, r| {
+            let color = if w.used > 80.0 { load_color(&c, w.used / 100.0) } else { c.text };
+            ui.text(&top, if bottom.is_empty() { r } else { rect(r.x, 5.0, r.w, 19.0) }, 12.0, 600, color);
+            ui.text(&bottom, rect(r.x, 23.0, r.w, 17.0), 11.0, 400, c.dim);
+        });
+    }
+    f.gap(12.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
+        Pill::Limits => pill_limits(f, st),
+        Pill::Codex => {
+            f.gap(14.0);
+            activity(f, st, false);
+            f.text("Codex", 13.0, 600, c.text);
+            f.gap(9.0);
+            f.text(tr("At work"), 12.0, 400, c.dim);
+            f.gap(9.0);
+            let secs = st.codex_started.map_or(0, |t| t.elapsed().as_secs());
+            f.sized(&countdown(secs as i64), "88:88", 12.5, 600, c.accent);
+            f.gap(14.0);
+        }
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -567,6 +636,9 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
             f.gap(11.0);
+            if st.cfg.ai.pill {
+                activity(f, st, waits);
+            }
             f.add(26.0, |ui, r| match st.t3() {
                 Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
                 None => ui.p.icon(g::CODE, r, 16.0, c.dim),
@@ -578,12 +650,13 @@ fn pill(f: &mut Flow, st: &State) {
                 _ if waits => plural(n, "agent waits for you", "agents wait for you"),
                 _ => plural(n, "agent at work", "agents at work"),
             };
-            let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
+            let sub = if n == 1 { f.sh.measure(doing(a.phase), 11.5, 400, None).0 } else { 0.0 };
+            let w = f.sh.measure(&title, 13.0, 600, None).0.max(sub).ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, if waits && st.cfg.ai.pill { c.warn } else { c.text });
                 ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
