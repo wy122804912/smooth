@@ -52,6 +52,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 // The way to them without a mouse to hover with.
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
+            if !game {
+                v.push(i(g::CLOCK, tr("Recent"), Act::Open(What::Menu(Menu::Recent(id.clone())))));
+            }
             v.push(None);
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
@@ -65,6 +68,21 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 }
             }
             v
+        }
+        Menu::Recent(id) => {
+            let back = format!("{} · {}", tr("Back"), st.app_name(id));
+            let mut rows = vec![i(g::BACK, &back, Act::Open(What::Menu(Menu::App(id.clone())))), None];
+            match st.app_recent.as_deref() {
+                None => rows.push(i(QUESTION, tr("Refreshing…"), Act::None)),
+                Some([]) => rows.push(i(QUESTION, tr("Nothing here yet"), Act::None)),
+                Some(docs) => {
+                    for doc in docs {
+                        let name = std::path::Path::new(&doc.path).file_name().and_then(|n| n.to_str()).unwrap_or(&doc.path);
+                        rows.push(i(if doc.folder { g::FOLDER } else { g::FILE }, name, Act::OpenDocument(doc.clone())));
+                    }
+                }
+            }
+            rows
         }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
@@ -180,8 +198,14 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
         let mut q = r.inset(11.0, 0.0);
+        if matches!(i.act, Act::Open(What::Menu(Menu::Recent(_)))) {
+            ui.p.icon(g::RIGHT, q.cut_right(14.0), 11.0, c.dim);
+        }
+        let spot = ui.spot(r, &i.label, 11.0, i.act);
+        if let Act::OpenDocument(doc) = &spot.act {
+            spot.tip = Some(doc.path.clone());
+        }
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
         if i.glyph != NONE {
@@ -189,5 +213,42 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_platform::{
+        apps::{App, Document},
+        util::SystemLook,
+    };
+
+    #[test]
+    fn recent_is_separate_and_keeps_the_app_menu() {
+        let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let exe = r"C:\Tools\Notes.exe";
+        st.apps.push(App { id: "Notes".into(), name: "Notes".into(), target: exe.into(), ..Default::default() });
+        assert_eq!(st.document_app(exe, 0), (vec!["Notes".to_string()], exe.to_string()));
+        let root = Menu::App("Notes".into());
+        let sub = Menu::Recent("Notes".into());
+        let menu = items(&st, 0, &root);
+        assert!(menu.iter().flatten().any(|row| matches!(&row.act, Act::Open(What::Menu(m)) if m == &sub)));
+        assert!(menu.iter().flatten().any(|row| matches!(row.act, Act::Pin(_))));
+        assert!(menu.iter().flatten().any(|row| matches!(row.act, Act::Launch(_))));
+        st.recent.push(("Unrelated".into(), "Other".into()));
+        for state in [None, Some(vec![])] {
+            st.app_recent = state;
+            let rows = items(&st, 0, &sub);
+            assert_eq!(rows.len(), 3);
+            assert!(matches!(&rows[0].as_ref().unwrap().act, Act::Open(What::Menu(m)) if m == &root));
+            assert_eq!(rows[2].as_ref().unwrap().glyph, QUESTION);
+        }
+        st.app_recent = Some(vec![Document { opener: exe.into(), path: r"C:\One\Notes.txt".into(), folder: false }]);
+        let rows = items(&st, 0, &sub);
+        let row = rows[2].as_ref().unwrap();
+        assert_eq!(row.label, "Notes.txt");
+        assert!(matches!(&row.act, Act::OpenDocument(d) if d.opener == exe && d.path == r"C:\One\Notes.txt"));
     }
 }

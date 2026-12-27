@@ -35,6 +35,9 @@ impl App {
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
+            if let (Act::Open(What::Menu(m @ (Menu::Recent(_) | Menu::App(_)))), Some(p)) = (&a, &self.shown.menu) {
+                return self.open_menu(What::Menu(m.clone()), p.monitor, p.from.x, p.from.y);
+            }
             self.close_menu();
         }
         match a {
@@ -358,6 +361,16 @@ impl App {
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
+            }
+            Act::OpenDocument(doc) => {
+                self.expect();
+                self.close(false);
+                let link = self.link.clone();
+                util::thread("open document", move || {
+                    if !apps::open_document(&doc) {
+                        link.send(jobs::Msg::DocumentFailed);
+                    }
+                });
             }
             Act::Url(u) => {
                 self.expect();

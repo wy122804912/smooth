@@ -172,8 +172,10 @@ pub struct App {
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
-    /// When T3 Code last wrote something.
+    /// Discard late replies after switching apps or reopening the same menu.
+    recent_request: u64,
     agy_generation: u64,
+    /// When T3 Code last wrote something.
     codex_activity: Option<jobs::CodexActivity>,
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
@@ -296,6 +298,7 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            recent_request: 0,
             agy_generation: 0,
             codex_activity: Some(Default::default()),
             agents_at: None,
@@ -1107,6 +1110,13 @@ impl App {
                 st.names.insert(exe, name);
                 self.dirty |= topic::APPS | topic::STATS;
             }
+            Msg::AppRecent(request, docs) => {
+                if request == self.recent_request && matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Recent(_)))) {
+                    st.app_recent = Some(docs);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::DocumentFailed => self.say(tr("Recent"), tr("That did not work")),
             Msg::Recent(v) => {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
@@ -1851,6 +1861,8 @@ impl App {
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
+            self.st.app_recent = None;
+            self.shown.tip = None;
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
@@ -1860,6 +1872,14 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
+        self.st.app_recent = None;
+        if let What::Menu(Menu::Recent(id)) = &what {
+            self.recent_request += 1;
+            let request = self.recent_request;
+            let link = self.link.clone();
+            let (ids, exe) = self.st.document_app(id, monitor);
+            util::thread("app recent", move || link.send(Msg::AppRecent(request, os::apps::app_recent(&ids, &exe))));
+        }
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {

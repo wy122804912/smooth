@@ -311,7 +311,7 @@ impl App {
     pub fn show_tip(&mut self) {
         let Some((win, slot, Some(place))) = self.hover else { return };
         let Some(n) = self.index(win) else { return };
-        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() {
+        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() && slot != Slot::Menu {
             return;
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
@@ -328,7 +328,7 @@ impl App {
             return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft {
+            if self.soft && slot != Slot::Menu {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
@@ -794,6 +794,21 @@ impl App {
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
+        }
+        if let Some(p) = &self.shown.menu {
+            if let What::Menu(Menu::Recent(id)) = &p.what {
+                if matches!(k, VK_LEFT | VK_BACK | VK_ESCAPE) {
+                    return self.open_menu(What::Menu(Menu::App(id.clone())), p.monitor, p.from.x, p.from.y);
+                }
+            }
+            if k == VK_RIGHT {
+                if let Some((w, Slot::Menu, pos)) = self.focus {
+                    let spot = self.index(w).and_then(|n| self.screens[n].spot(Slot::Menu, pos));
+                    if matches!(spot.map(|(s, _)| &s.act), Some(Act::Open(What::Menu(Menu::Recent(_))))) {
+                        return self.press_focus(false);
+                    }
+                }
+            }
         }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();

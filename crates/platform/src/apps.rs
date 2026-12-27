@@ -413,6 +413,71 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
+/// Only filesystem destinations, never commands or arguments from a Jump List.
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub opener: String,
+    pub path: String,
+    pub folder: bool,
+}
+
+fn documents(id: &str, exe: &str) -> Result<Vec<Document>> {
+    unsafe {
+        let explorer = id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER);
+        let opener = if explorer || id.contains('!') { id } else { exe };
+        if opener.is_empty() {
+            return Ok(vec![]);
+        }
+        let lists: IApplicationDocumentLists = CoCreateInstance(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER)?;
+        lists.SetAppID(&HSTRING::from(id))?;
+        let entries: Common::IObjectArray = lists.GetList(ADLT_RECENT, 24)?;
+        let mut out: Vec<Document> = vec![];
+        for n in 0..entries.GetCount()? {
+            let Ok(path) = entries.GetAt::<IShellItem>(n).and_then(|i| i.GetDisplayName(SIGDN_FILESYSPATH)).map(take) else { continue };
+            if !Path::new(&path).is_absolute() || path.contains('"') || out.iter().any(|d| d.path.eq_ignore_ascii_case(&path)) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if explorer && !meta.is_dir() {
+                continue;
+            }
+            out.push(Document { opener: opener.into(), path, folder: meta.is_dir() });
+            if out.len() == 8 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A window may have a more specific identity than its Start shortcut. Never mix lists.
+pub fn app_recent(ids: &[String], exe: &str) -> Vec<Document> {
+    if reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") == Some(0) {
+        return vec![];
+    }
+    ids.iter().filter(|id| !id.is_empty() && !Path::new(id).is_absolute()).find_map(|id| documents(id, exe).ok().filter(|v| !v.is_empty())).unwrap_or_default()
+}
+
+pub fn open_document(doc: &Document) -> bool {
+    let (id, path) = (doc.opener.as_str(), doc.path.as_str());
+    if !Path::new(path).is_absolute() || path.contains('"') || !Path::new(path).exists() {
+        return false;
+    }
+    if id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+        return Path::new(path).is_dir() && crate::util::open(path);
+    }
+    if id.contains('!') && !Path::new(id).is_absolute() {
+        let activate = || unsafe {
+            let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
+            let one: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item(path)?)?;
+            m.ActivateForFile(&HSTRING::from(id), &one, w!("open"))
+        };
+        return activate().is_ok();
+    }
+    let program = Path::new(id);
+    program.is_absolute() && program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) && program.is_file() && crate::util::run(id, &format!(r#""{path}""#), false)
+}
+
 /// Recently used documents, newest first: name and full path.
 pub fn recent(max: usize) -> Vec<(String, String)> {
     let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };

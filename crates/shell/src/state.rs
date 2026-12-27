@@ -60,6 +60,7 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     App(String),
+    Recent(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
@@ -221,6 +222,7 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    OpenDocument(os::apps::Document),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -418,6 +420,7 @@ pub struct State {
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
+    pub app_recent: Option<Vec<os::apps::Document>>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -507,6 +510,7 @@ impl State {
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
+            app_recent: None,
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
@@ -578,6 +582,29 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// Resolve both running and pinned apps, including pins stored as shortcut paths.
+    pub fn document_app(&self, id: &str, monitor: isize) -> (Vec<String>, String) {
+        let win = self.windows_on(id, monitor).first().copied();
+        let pin = self.shortcuts.iter().find(|p| p.file.eq_ignore_ascii_case(id) || p.id.eq_ignore_ascii_case(id));
+        let mut ids = Vec::new();
+        for key in [win.map(|w| w.aumid.as_str()), pin.map(|p| p.id.as_str()), Some(id)].into_iter().flatten() {
+            if !key.is_empty() && !std::path::Path::new(key).is_absolute() && !ids.iter().any(|other: &String| other.eq_ignore_ascii_case(key)) {
+                ids.push(key.to_string());
+            }
+        }
+        let target = self.app(id).map(|a| a.target.as_str());
+        let exe = [target, pin.map(|p| p.program.as_str()), Some(id), win.map(|w| w.exe.as_str())]
+            .into_iter()
+            .flatten()
+            .find(|p| p.to_ascii_lowercase().ends_with(".exe") && std::path::Path::new(p).is_absolute())
+            .unwrap_or_default();
+        if ids.is_empty() && !exe.is_empty() {
+            if let Some(app) = self.apps.iter().find(|a| a.target.eq_ignore_ascii_case(exe)) {
+                ids.push(app.id.clone());
+            }
+        }
+        (ids, exe.into())
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)

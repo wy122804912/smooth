@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### 任务栏应用的最近使用列表
+
+- 右键点击任务栏上的应用，选择“最近使用”，即可查看该应用最近打开的文件或文件夹，最多显示 8 条。原有菜单操作全部保留。
+- 悬停可查看完整路径，点击可用对应应用打开。点击“返回”或按 Esc 可回到应用菜单。
+- 列表按需读取 Windows 记录，自动跳过失效路径。应用未提供可用记录时显示“暂无内容”。
+
 ## 0.6.1
 
 ### Smooth 个人增强版
