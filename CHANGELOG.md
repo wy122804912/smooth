@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4
+
+### 任务栏使用 Windows 原生跳转列表
+
+- 右键点击任务栏应用，悬停或点击“最近使用”，按应用提供的分组查看已固定、最近使用、常用项目和快捷任务。
+- 支持应用自定义分类，例如编辑器的项目和浏览器的快捷操作。列表较长时可用滚轮或键盘浏览，按 Esc 返回。
+- 优先显示 Windows 提供的内容。原生列表不可用或为空时，仍会尝试原有的应用记录和 Windows 最近文档。
+- 关闭 Windows 最近项目记录后，菜单只显示应用提供的任务。
+
 ## 0.6.3
 
 ### 任务栏最近项目和远程桌面连接

@@ -9,6 +9,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Clone, Debug)]
 pub enum Kind {
+    Native(Box<crate::jump::Entry>),
     File,
     Folder,
     Desktop,
@@ -24,7 +25,33 @@ pub struct Document {
 }
 
 impl Document {
+    pub fn group(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Native(entry) => Some(&entry.group),
+            _ => None,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        match &self.kind {
+            Kind::Native(entry) => entry.folder,
+            Kind::File | Kind::Desktop => false,
+            _ => true,
+        }
+    }
+
+    pub fn is_task(&self) -> bool {
+        matches!(&self.kind, Kind::Native(entry) if entry.task)
+    }
+
+    pub fn sample(group: &str, label: &str, task: bool) -> Self {
+        crate::jump::sample(group, label, task)
+    }
+
     pub fn label(&self) -> String {
+        if let Kind::Native(entry) = &self.kind {
+            return entry.label.clone();
+        }
         let leaf = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
         let name = leaf(Path::new(&self.path));
         match &self.kind {
@@ -85,7 +112,10 @@ impl Document {
     }
 
     pub(super) fn launch(&self) -> bool {
-        self.command().is_some_and(|mut cmd| cmd.spawn().is_ok())
+        match &self.kind {
+            Kind::Native(entry) => entry.invoke(),
+            _ => self.command().is_some_and(|mut cmd| cmd.spawn().is_ok()),
+        }
     }
 }
 

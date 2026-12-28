@@ -4,9 +4,9 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use smooth_core::{rect, Rect};
 
 struct Item {
     glyph: char,
@@ -17,6 +17,9 @@ struct Item {
 pub const MAX_WIDTH: f32 = 388.0;
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
+const GROUP: char = '\x01';
+const GROUP_HEIGHT: f32 = 26.0;
+const PADDING: f32 = 7.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
 /// Leaves the place of the icon empty.
@@ -77,12 +80,22 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 None => rows.push(i(QUESTION, tr("Refreshing…"), Act::None)),
                 Some([]) => rows.push(i(QUESTION, tr("Nothing here yet"), Act::None)),
                 Some(docs) => {
+                    let mut group = None;
                     for doc in docs {
-                        use smooth_platform::apps::Kind;
-                        let icon = match doc.kind {
-                            Kind::Desktop => g::SCREEN,
-                            Kind::File => g::FILE,
-                            _ => g::FOLDER,
+                        if doc.group() != group {
+                            group = doc.group();
+                            if let Some(title) = group {
+                                rows.push(i(GROUP, title, Act::None));
+                            }
+                        }
+                        let icon = if doc.is_task() {
+                            g::BOLT
+                        } else if matches!(doc.kind, smooth_platform::apps::Kind::Desktop) {
+                            g::SCREEN
+                        } else if doc.is_folder() {
+                            g::FOLDER
+                        } else {
+                            g::FILE
                         };
                         rows.push(i(icon, &doc.label(), Act::OpenDocument(doc.clone())));
                     }
@@ -183,22 +196,66 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
+fn height(rows: &[Option<Item>]) -> f32 {
+    rows.iter()
+        .map(|row| match row {
+            None => GAP,
+            Some(i) if i.glyph == GROUP => GROUP_HEIGHT,
+            _ => ROW,
+        })
+        .sum()
+}
+
+fn menu_height(rows: &[Option<Item>], ctx: Ctx, m: &Menu) -> f32 {
+    let full = height(rows) + 2.0 * PADDING;
+    if matches!(m, Menu::Recent(_)) {
+        full.min(620.0).min(ctx.h - 2.0 * crate::layout::MARGIN)
+    } else {
+        full
+    }
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
-    let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
+    let w = v.iter().flatten().map(|i| {
+        let heading = matches!(i.glyph, QUESTION | GROUP);
+        sh.measure(&i.label, 13.0, if heading { 600 } else { 400 }, None).0 - if heading { 28.0 } else { 0.0 }
+    });
     let w = w.fold(120.0, f32::max).min(MAX_WIDTH - 68.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    (w.ceil() + 68.0, menu_height(&v, ctx, m))
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
+    let mut area = ui.p.area().inset(PADDING, PADDING);
+    let rows = items(ui.st, ui.ctx.monitor, m);
+    if matches!(m, Menu::Recent(_)) && height(&rows) > area.h {
+        // Leave Back and its separator in place while scrolling the destinations.
+        let total = height(&rows[2..]);
+        let header = area.cut_top(ROW + GAP);
+        draw_rows(ui, header, rows.into_iter().take(2));
+        ui.out.body = Some((area, total));
+    } else {
+        draw_rows(ui, area, rows);
+    }
+}
+
+pub fn body(ui: &mut Ui, m: &Menu) {
+    let rows = items(ui.st, ui.ctx.monitor, m);
+    draw_rows(ui, ui.p.area(), rows.into_iter().skip(2));
+}
+
+fn draw_rows(ui: &mut Ui, mut a: Rect, rows: impl IntoIterator<Item = Option<Item>>) {
     let c = ui.c;
-    let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, ui.ctx.monitor, m) {
+    for i in rows {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
             continue;
         };
+        if i.glyph == GROUP {
+            ui.text(&i.label, a.cut_top(GROUP_HEIGHT).inset(11.0, 0.0), 12.0, 600, c.dim);
+            continue;
+        }
         let r = a.cut_top(ROW);
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
@@ -214,6 +271,9 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         let spot = ui.spot(r, &i.label, 11.0, i.act);
         if let Act::OpenDocument(doc) = &spot.act {
             spot.tip = Some(doc.tip());
+            if let Some(group) = doc.group() {
+                spot.detail = group.into();
+            }
         }
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -234,12 +294,35 @@ mod tests {
     };
 
     #[test]
+    fn jump_list_preserves_groups_and_all_destinations_on_small_screens() {
+        let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let m = Menu::Recent("Notes".into());
+        let mut docs = vec![Document::sample("Pinned", "A", false)];
+        docs.extend((1..39).map(|n| Document::sample("Projects", &format!("Project {n}"), false)));
+        docs.push(Document::sample("Tasks", "New window", true));
+        st.app_recent = Some(docs);
+        let rows = items(&st, 0, &m);
+        let headings: Vec<_> = rows.iter().flatten().filter(|i| i.glyph == GROUP).map(|i| i.label.as_str()).collect();
+        assert_eq!(headings, ["Pinned", "Projects", "Tasks"]);
+        assert_eq!(rows.iter().flatten().filter(|i| matches!(i.act, Act::OpenDocument(_))).count(), 40);
+        assert_eq!(rows.last().unwrap().as_ref().unwrap().glyph, g::BOLT);
+        let ctx = Ctx { apps: 1, monitor: 0, w: 800.0, h: 480.0 };
+        assert!(menu_height(&rows, ctx, &m) <= ctx.h - 2.0 * crate::layout::MARGIN);
+        assert!(height(&rows[2..]) > ctx.h);
+    }
+
+    #[test]
     fn recent_is_separate_and_keeps_the_app_menu() {
         let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         let exe = r"C:\Tools\Notes.exe";
         st.apps.push(App { id: "Notes".into(), name: "Notes".into(), target: exe.into(), ..Default::default() });
         assert_eq!(st.document_app(exe, 0), (vec!["Notes".to_string()], exe.to_string()));
+        let link = r"C:\Tools\Notes.LNK";
+        assert_eq!(st.document_app(link, 0).0, [link]);
+        st.shortcuts.push(smooth_core::tasks::Shortcut { id: "Notes".into(), program: exe.into(), file: link.into() });
+        assert_eq!(st.document_app(link, 0).0, ["Notes", link]);
         let root = Menu::App("Notes".into());
         let sub = Menu::Recent("Notes".into());
         let menu = items(&st, 0, &root);

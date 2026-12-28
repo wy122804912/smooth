@@ -446,7 +446,11 @@ fn documents(id: &str, exe: &str) -> Result<Vec<Document>> {
 
 /// A window may have a more specific identity than its Start shortcut. Never mix lists.
 pub fn app_recent(ids: &[String], exe: &str) -> Vec<Document> {
-    if reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") == Some(0) {
+    let history = reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") != Some(0);
+    if let Some(docs) = crate::jump::load(ids, exe, history) {
+        return docs;
+    }
+    if !history {
         return vec![];
     }
     if let Some(list) = crate::recent::for_app(ids, exe) {

@@ -604,6 +604,15 @@ impl State {
                 ids.push(app.id.clone());
             }
         }
+        // Windows can resolve an implicit AppUserModelID from the original shortcut.
+        if std::path::Path::new(id).is_absolute() {
+            for candidate in [Some(id), pin.map(|p| p.file.as_str())].into_iter().flatten() {
+                let path = std::path::Path::new(candidate);
+                if path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) && !ids.iter().any(|i| i.eq_ignore_ascii_case(candidate)) {
+                    ids.push(candidate.into());
+                }
+            }
+        }
         (ids, exe.into())
     }
     pub fn pins(&self) -> &[String] {

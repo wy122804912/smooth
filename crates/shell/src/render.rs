@@ -225,6 +225,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-jump" => {
+            use os::apps::Document;
+            st.apps.iter_mut().find(|a| a.id == "Notes")?.name = "Visual Studio Code".into();
+            st.app_recent = Some(vec![
+                Document::sample(tr("Pinned"), "smooth", false),
+                Document::sample(tr("Recent"), "web-client", false),
+                Document::sample(tr("Recent"), "design-system", false),
+                Document::sample(tr("Recent"), "docs", false),
+                Document::sample(tr("Tasks"), tr("New window"), true),
+                Document::sample(tr("Tasks"), tr("Open folder"), true),
+            ]);
+            return Some(vec![What::Menu(Menu::App("Notes".into())), What::Menu(Menu::Recent("Notes".into()))]);
+        }
         "menu-projects" => {
             st.apps.iter_mut().find(|a| a.id == "Notes")?.name = "Visual Studio Code".into();
             st.app_recent = Some(
@@ -520,7 +533,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     };
     let submenu = list.get(1).filter(|m| matches!(m, What::Menu(Menu::Recent(_)))).map(|m| (m, views::size(st, sh, ctx, m)));
     let width = w + submenu.map_or(0.0, |(_, size)| size.0);
-    let (pw, ph) = ((width * scale) as u32, (h * scale) as u32);
+    let height = submenu.map_or(h, |(_, size)| h.max(size.1 + 80.0));
+    let (pw, ph) = ((width * scale) as u32, (height * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match &st.wallpaper {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
@@ -542,7 +556,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 let out = view(p, st, ctx, x, r);
                 if let Some((sub, size)) = submenu {
                     if let Some(row) = out.spots.iter().find(|s| matches!(s.act, Act::Open(What::Menu(Menu::Recent(_))))) {
-                        let bounds = layout::submenu(ctx, rect(r.x, r.y + row.r.y, r.w, row.r.h), size);
+                        let mut bounds = layout::submenu(ctx, rect(r.x, r.y + row.r.y, r.w, row.r.h), size);
+                        bounds.y = bounds.y.min(height - 40.0 - bounds.h);
                         glass(p, st, bounds, views::radius(sub, bounds.h));
                         view(p, st, ctx, sub, bounds);
                     }
