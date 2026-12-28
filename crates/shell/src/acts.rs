@@ -34,11 +34,12 @@ impl App {
     }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
-            if let (Act::Open(What::Menu(m @ (Menu::Recent(_) | Menu::App(_)))), Some(p)) = (&a, &self.shown.menu) {
-                return self.open_menu(What::Menu(m.clone()), p.monitor, p.from.x, p.from.y);
+        if at.slot.is_menu() {
+            match (&a, at.slot) {
+                (Act::Open(What::Menu(Menu::Recent(id))), Slot::Menu) => return self.open_recent(id, at.monitor, at.from),
+                (Act::Open(What::Menu(Menu::App(_))), Slot::Submenu) => return self.close_submenu(),
+                _ => self.close_menu(),
             }
-            self.close_menu();
         }
         match a {
             Act::None | Act::Slide(_) => {}

@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3
+
+### 任务栏最近项目和远程桌面连接
+
+- 右键点击任务栏应用，将鼠标停在“最近使用”上，约 250 毫秒后列表会在旁边展开。仍可点击或用方向键操作，按 Esc 返回主菜单。
+- VS Code 显示最近的项目文件夹和工作区，支持本地、WSL 和 SSH 项目。
+- Zed 显示最近的本地和 WSL 工作区，重新打开多目录项目时保留目录顺序。
+- 远程桌面连接（mstsc）显示最近使用的服务器，点击即可发起连接。
+
 ## 0.6.2
 
 ### 任务栏应用的最近使用列表

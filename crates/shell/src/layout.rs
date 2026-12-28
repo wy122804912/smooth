@@ -103,6 +103,18 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
+/// Keep the same side as the list loads, and leave the parent row clickable.
+pub fn submenu(ctx: Ctx, row: Rect, size: (f32, f32)) -> Rect {
+    let left = row.x - MARGIN;
+    let right = ctx.w - row.right() - MARGIN;
+    // Prefer the right unless even a wide list would have more room on the left.
+    let on_right = right >= crate::views::menu::MAX_WIDTH || right >= left;
+    let w = size.0.min((if on_right { right } else { left }).max(1.0));
+    let x = if on_right { row.right() } else { row.x - w };
+    let y = row.y.clamp(MARGIN, (ctx.h - size.1 - MARGIN).max(MARGIN));
+    rect(x, y, w, size.1)
+}
+
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
@@ -237,6 +249,22 @@ mod tests {
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+        }
+    }
+    #[test]
+    fn submenu_stays_beside_its_parent_when_results_arrive() {
+        let (ctx, _) = screen(900.0, 550.0);
+        for x in [10.0, 390.0, 665.0] {
+            let row = rect(x, 420.0, 220.0, 34.0);
+            let wait = submenu(ctx, row, (188.0, 91.0));
+            let full = submenu(ctx, row, (388.0, 329.0));
+            for r in [wait, full] {
+                assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN);
+                assert!(r.y >= MARGIN && r.bottom() <= ctx.h - MARGIN);
+                assert!(r.y <= row.cy() && r.bottom() >= row.cy());
+                assert!(r.right() == row.x || r.x == row.right());
+            }
+            assert_eq!(wait.x == row.right(), full.x == row.right());
         }
     }
     #[test]

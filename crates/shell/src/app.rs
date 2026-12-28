@@ -1111,7 +1111,7 @@ impl App {
                 self.dirty |= topic::APPS | topic::STATS;
             }
             Msg::AppRecent(request, docs) => {
-                if request == self.recent_request && matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Recent(_)))) {
+                if request == self.recent_request && self.shown.submenu.is_some() {
                     st.app_recent = Some(docs);
                     self.dirty |= topic::VIEW;
                 }
@@ -1859,9 +1859,34 @@ impl App {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
     }
+    /// Keep the parent menu in place while fetching the destinations.
+    pub fn open_recent(&mut self, id: &str, monitor: isize, row: Rect) {
+        if self.shown.submenu.is_some() || !self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor && matches!(&p.what, What::Menu(Menu::App(app)) if app == id)) {
+            return;
+        }
+        let Some(parent) = self.screen(monitor).and_then(|s| s.surface(Slot::Menu)) else { return };
+        let from = rect(parent.rect.x, row.y, parent.rect.w, row.h);
+        self.show_focus(None);
+        self.shown.submenu = Some(Panel { what: What::Menu(Menu::Recent(id.into())), monitor, from });
+        self.dirty |= topic::VIEW;
+        self.recent_request += 1;
+        let request = self.recent_request;
+        let link = self.link.clone();
+        let (ids, exe) = self.st.document_app(id, monitor);
+        util::thread("app recent", move || link.send(Msg::AppRecent(request, os::apps::app_recent(&ids, &exe))));
+    }
+    pub fn close_submenu(&mut self) {
+        if self.shown.submenu.take().is_some() {
+            self.cancel(Tick::Tip);
+            self.st.app_recent = None;
+            self.shown.tip = None;
+            self.focus = None;
+            self.dirty |= topic::VIEW;
+        }
+    }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
-            self.st.app_recent = None;
+            self.close_submenu();
             self.shown.tip = None;
             self.focus = None;
             self.dirty |= topic::VIEW;
@@ -1872,14 +1897,7 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
-        self.st.app_recent = None;
-        if let What::Menu(Menu::Recent(id)) = &what {
-            self.recent_request += 1;
-            let request = self.recent_request;
-            let link = self.link.clone();
-            let (ids, exe) = self.st.document_app(id, monitor);
-            util::thread("app recent", move || link.send(Msg::AppRecent(request, os::apps::app_recent(&ids, &exe))));
-        }
+        self.close_submenu();
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {

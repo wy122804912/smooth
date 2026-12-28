@@ -14,6 +14,7 @@ pub mod net;
 pub mod notify;
 pub mod power;
 pub mod privacy;
+mod recent;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;
@@ -22,6 +23,7 @@ pub mod util;
 pub mod wallpaper;
 pub mod web;
 pub mod wins;
+mod zed_recent;
 
 use std::sync::Arc;
 

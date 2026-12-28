@@ -225,9 +225,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-projects" => {
+            st.apps.iter_mut().find(|a| a.id == "Notes")?.name = "Visual Studio Code".into();
+            st.app_recent = Some(
+                ["smooth", "web-client", "docs"]
+                    .into_iter()
+                    .map(|name| {
+                        let uri = format!("vscode-remote://wsl+Ubuntu/home/dev/{name}");
+                        os::apps::Document { opener: "Code.exe".into(), path: uri.clone(), kind: os::apps::Kind::Code { uri, workspace: false } }
+                    })
+                    .collect(),
+            );
+            return Some(vec![What::Menu(Menu::App("Notes".into())), What::Menu(Menu::Recent("Notes".into()))]);
+        }
         "menu-recent" => {
             st.app_recent = Some(
-                ["Meeting notes.txt", "Roadmap.md", "Ideas.txt"].into_iter().map(|name| os::apps::Document { opener: "Notes".into(), path: format!(r"C:\Documents\{name}"), folder: false }).collect(),
+                ["Meeting notes.txt", "Roadmap.md", "Ideas.txt"]
+                    .into_iter()
+                    .map(|name| os::apps::Document { opener: "Notes".into(), path: format!(r"C:\Documents\{name}"), kind: os::apps::Kind::File })
+                    .collect(),
             );
             What::Menu(Menu::Recent("Notes".into()))
         }
@@ -502,7 +518,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             (s.0 + 80.0, s.1 + 80.0)
         }
     };
-    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let submenu = list.get(1).filter(|m| matches!(m, What::Menu(Menu::Recent(_)))).map(|m| (m, views::size(st, sh, ctx, m)));
+    let width = w + submenu.map_or(0.0, |(_, size)| size.0);
+    let (pw, ph) = ((width * scale) as u32, (h * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match &st.wallpaper {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
@@ -521,7 +539,14 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+                let out = view(p, st, ctx, x, r);
+                if let Some((sub, size)) = submenu {
+                    if let Some(row) = out.spots.iter().find(|s| matches!(s.act, Act::Open(What::Menu(Menu::Recent(_))))) {
+                        let bounds = layout::submenu(ctx, rect(r.x, r.y + row.r.y, r.w, row.r.h), size);
+                        glass(p, st, bounds, views::radius(sub, bounds.h));
+                        view(p, st, ctx, sub, bounds);
+                    }
+                }
             }
         }
     })?;

@@ -14,6 +14,7 @@ struct Item {
     act: Act,
     bad: bool,
 }
+pub const MAX_WIDTH: f32 = 388.0;
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
@@ -77,8 +78,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 Some([]) => rows.push(i(QUESTION, tr("Nothing here yet"), Act::None)),
                 Some(docs) => {
                     for doc in docs {
-                        let name = std::path::Path::new(&doc.path).file_name().and_then(|n| n.to_str()).unwrap_or(&doc.path);
-                        rows.push(i(if doc.folder { g::FOLDER } else { g::FILE }, name, Act::OpenDocument(doc.clone())));
+                        use smooth_platform::apps::Kind;
+                        let icon = match doc.kind {
+                            Kind::Desktop => g::SCREEN,
+                            Kind::File => g::FILE,
+                            _ => g::FOLDER,
+                        };
+                        rows.push(i(icon, &doc.label(), Act::OpenDocument(doc.clone())));
                     }
                 }
             }
@@ -180,7 +186,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
+    let w = w.fold(120.0, f32::max).min(MAX_WIDTH - 68.0);
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
 
@@ -200,11 +206,14 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         let mut q = r.inset(11.0, 0.0);
         if matches!(i.act, Act::Open(What::Menu(Menu::Recent(_)))) {
+            if ui.st.app_recent.is_some() {
+                ui.p.fill(r, 11.0, c.accent.alpha(0.15));
+            }
             ui.p.icon(g::RIGHT, q.cut_right(14.0), 11.0, c.dim);
         }
         let spot = ui.spot(r, &i.label, 11.0, i.act);
         if let Act::OpenDocument(doc) = &spot.act {
-            spot.tip = Some(doc.path.clone());
+            spot.tip = Some(doc.tip());
         }
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -245,7 +254,7 @@ mod tests {
             assert!(matches!(&rows[0].as_ref().unwrap().act, Act::Open(What::Menu(m)) if m == &root));
             assert_eq!(rows[2].as_ref().unwrap().glyph, QUESTION);
         }
-        st.app_recent = Some(vec![Document { opener: exe.into(), path: r"C:\One\Notes.txt".into(), folder: false }]);
+        st.app_recent = Some(vec![Document { opener: exe.into(), path: r"C:\One\Notes.txt".into(), kind: smooth_platform::apps::Kind::File }]);
         let rows = items(&st, 0, &sub);
         let row = rows[2].as_ref().unwrap();
         assert_eq!(row.label, "Notes.txt");

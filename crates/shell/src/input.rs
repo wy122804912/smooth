@@ -224,7 +224,7 @@ impl App {
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
-        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
+        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || s.is_menu()).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
@@ -272,6 +272,11 @@ impl App {
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
+        // Leave a little time to cross neighbouring rows diagonally on the way to the submenu.
+        if matches!(hit, Some((_, Slot::Menu, Some(_)))) && (self.shown.submenu.is_some() || matches!(spot, Some((Act::Open(What::Menu(Menu::Recent(_))), _)))) {
+            self.after(Tick::Tip, 250);
+            return;
+        }
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
@@ -311,11 +316,17 @@ impl App {
     pub fn show_tip(&mut self) {
         let Some((win, slot, Some(place))) = self.hover else { return };
         let Some(n) = self.index(win) else { return };
-        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() && slot != Slot::Menu {
+        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() && !slot.is_menu() {
             return;
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
+        if slot == Slot::Menu {
+            if let Act::Open(What::Menu(Menu::Recent(id))) = &s.act {
+                return self.open_recent(id, mon, r);
+            }
+            self.close_submenu();
+        }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
@@ -328,7 +339,7 @@ impl App {
             return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft && slot != Slot::Menu {
+            if self.soft && !slot.is_menu() {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
@@ -348,7 +359,7 @@ impl App {
         self.hide_tip();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
-        if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
+        if self.shown.menu.is_some() && !matches!(hit, Some((slot, _)) if slot.is_menu()) {
             self.close_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
@@ -795,11 +806,19 @@ impl App {
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
-        if let Some(p) = &self.shown.menu {
-            if let What::Menu(Menu::Recent(id)) = &p.what {
-                if matches!(k, VK_LEFT | VK_BACK | VK_ESCAPE) {
-                    return self.open_menu(What::Menu(Menu::App(id.clone())), p.monitor, p.from.x, p.from.y);
+        if self.shown.menu.is_some() {
+            self.hide_tip();
+            if self.shown.submenu.is_some() && matches!(k, VK_LEFT | VK_BACK | VK_ESCAPE) {
+                let parent = self.front().and_then(|(n, _)| {
+                    let menu = self.screens[n].surface(Slot::Menu)?;
+                    let row = menu.page.order().into_iter().find(|p| matches!(menu.page.spot(*p).map(|s| &s.act), Some(Act::Open(What::Menu(Menu::Recent(_))))))?;
+                    Some((n, row))
+                });
+                self.close_submenu();
+                if let Some((n, row)) = parent {
+                    self.focus_on(n, Slot::Menu, row);
                 }
+                return;
             }
             if k == VK_RIGHT {
                 if let Some((w, Slot::Menu, pos)) = self.focus {
@@ -890,7 +909,7 @@ impl App {
     pub fn front(&self) -> Option<(usize, Slot)> {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+        let slot = [Slot::Submenu, Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.

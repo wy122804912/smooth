@@ -413,13 +413,7 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
-/// Only filesystem destinations, never commands or arguments from a Jump List.
-#[derive(Clone, Debug)]
-pub struct Document {
-    pub opener: String,
-    pub path: String,
-    pub folder: bool,
-}
+pub use crate::recent::{Document, Kind};
 
 fn documents(id: &str, exe: &str) -> Result<Vec<Document>> {
     unsafe {
@@ -441,7 +435,7 @@ fn documents(id: &str, exe: &str) -> Result<Vec<Document>> {
             if explorer && !meta.is_dir() {
                 continue;
             }
-            out.push(Document { opener: opener.into(), path, folder: meta.is_dir() });
+            out.push(Document { opener: opener.into(), path, kind: if meta.is_dir() { Kind::Folder } else { Kind::File } });
             if out.len() == 8 {
                 break;
             }
@@ -455,10 +449,16 @@ pub fn app_recent(ids: &[String], exe: &str) -> Vec<Document> {
     if reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") == Some(0) {
         return vec![];
     }
+    if let Some(list) = crate::recent::for_app(ids, exe) {
+        return list;
+    }
     ids.iter().filter(|id| !id.is_empty() && !Path::new(id).is_absolute()).find_map(|id| documents(id, exe).ok().filter(|v| !v.is_empty())).unwrap_or_default()
 }
 
 pub fn open_document(doc: &Document) -> bool {
+    if !matches!(doc.kind, Kind::Folder | Kind::File) {
+        return doc.launch();
+    }
     let (id, path) = (doc.opener.as_str(), doc.path.as_str());
     if !Path::new(path).is_absolute() || path.contains('"') || !Path::new(path).exists() {
         return false;
