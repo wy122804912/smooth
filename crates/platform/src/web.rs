@@ -31,12 +31,14 @@ pub fn get(url: &str) -> Result<String> {
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
 }
+pub fn rate_limited(e: &Error) -> bool {
+    e.code() == status(403) || e.code() == status(429)
+}
 fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }
 
-/// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+fn request<T>(url: &str, method: PCWSTR, follow: bool, read: impl FnOnce(&Handle) -> Result<T>) -> Result<T> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         // A length of 0 tells WinHTTP to look for a terminating NUL, which wide does not have.
@@ -58,14 +60,44 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, method, &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        if !follow {
+            WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        }
         WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
-        if code != 200 {
+        let expected = if follow { code == 200 } else { matches!(code, 301 | 302 | 303 | 307 | 308) };
+        if !expected {
             return Err(Error::new(status(code), format!("HTTP {code}")));
         }
+        read(&r)
+    }
+}
+
+/// Inspect a redirect without following a tag supplied by the server.
+pub fn redirect(url: &str) -> Result<String> {
+    request(url, w!("GET"), false, |r| unsafe {
+        let mut buf = [0u16; 1024];
+        let mut n = size_of_val(&buf) as u32;
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_LOCATION, None, Some(buf.as_mut_ptr().cast()), &mut n, std::ptr::null_mut())?;
+        Ok(crate::util::text(&buf))
+    })
+}
+
+pub fn content_length(url: &str) -> Result<u64> {
+    request(url, w!("HEAD"), true, |r| unsafe {
+        let mut buf = [0u16; 32];
+        let mut n = size_of_val(&buf) as u32;
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_CONTENT_LENGTH, None, Some(buf.as_mut_ptr().cast()), &mut n, std::ptr::null_mut())?;
+        crate::util::text(&buf).parse().map_err(|_| E_INVALIDARG.into())
+    })
+}
+
+/// Not more than about `limit` bytes. `so_far` hears how many there are.
+pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    request(url, w!("GET"), true, |r| unsafe {
         let mut out = vec![];
         let mut b = [0u8; 16384];
         loop {
@@ -78,7 +110,7 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             so_far(out.len());
         }
         Ok(out)
-    }
+    })
 }
 
 /// What follows the host in a URL, as the path of a request: `:port` is dropped, a missing path
@@ -114,6 +146,12 @@ mod tests {
     fn paths_stay_and_fragments_go() {
         assert_eq!(path("/a/b?x=1#frag"), "/a/b?x=1");
         assert_eq!(path(":443/cal.ics#top"), "/cal.ics");
+    }
+    #[test]
+    fn only_limit_statuses_trigger_the_web_fallback() {
+        for code in [403, 429, 404, 500] {
+            assert_eq!(rate_limited(&Error::from_hresult(status(code))), matches!(code, 403 | 429));
+        }
     }
     #[test]
     fn only_https_is_fetched() {

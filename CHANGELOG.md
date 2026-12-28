@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.5
+
+### 修复 GitHub 限流时无法检查更新的问题
+
+- GitHub API 返回 403 或 429 时，Smooth 会自动通过同一仓库的公开发布页检查新版本，无需登录。
+- 通过发布页更新时，Smooth 会核对版本标签、程序大小和 SHA-256 校验值，安装前仍会验证程序版本。
+- 回退模式下可在发布页查看更新说明。
+
 ## 0.6.4
 
 ### 任务栏使用 Windows 原生跳转列表

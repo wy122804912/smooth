@@ -75,6 +75,43 @@ pub fn read(json: &str) -> Option<Release> {
     (ours && whole).then_some(r)
 }
 
+/// Only accept a canonical stable tag on this fork. Never fetch a Location as-is.
+pub fn web_version(location: &str) -> Option<Version> {
+    let path = location.strip_prefix("https://github.com").unwrap_or(location).trim_end_matches('/');
+    let tag = path.strip_prefix(&format!("/{REPO}/releases/tag/"))?;
+    let version = Version::parse(tag)?;
+    (tag == format!("v{version}")).then_some(version)
+}
+
+/// The public release page has no API digest. Use its versioned checksum file
+/// and the actual download's Content-Length instead.
+pub fn web_release(version: Version, sums: &str, size: u64) -> Option<Release> {
+    if !(1..=LARGEST).contains(&size) || sums.len() > 65536 {
+        return None;
+    }
+    let mut sum = None;
+    for line in sums.trim_start_matches('\u{feff}').lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(hash) = fields.next() else { continue };
+        if !matches!(fields.next(), Some(FILE | "*smooth.exe")) {
+            continue;
+        }
+        if sum.is_some() || fields.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        sum = Some(hash.to_ascii_lowercase());
+    }
+    Some(Release {
+        version,
+        notes: vec![],
+        url: format!("https://github.com/{REPO}/releases/download/v{version}/{FILE}"),
+        api: String::new(),
+        size,
+        sum: sum?,
+        page: format!("https://github.com/{REPO}/releases/tag/v{version}"),
+    })
+}
+
 /// The Markdown of a release as plain lines.
 fn notes(md: &str) -> Vec<Note> {
     let mut v: Vec<Note> = vec![];
@@ -199,6 +236,39 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/wy122804912/smooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/wy122804912/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
+    }
+    #[test]
+    fn web_redirect_stays_on_the_fork() {
+        let path = format!("/{REPO}/releases/tag/v1.2.3");
+        assert_eq!(web_version(&path), Some(Version(1, 2, 3)));
+        assert_eq!(web_version(&format!("https://github.com{path}/")), Some(Version(1, 2, 3)));
+        for bad in [
+            format!("https://github.com.evil.test{path}"),
+            format!("http://github.com{path}"),
+            path.replace(REPO, "elsewhere/smooth"),
+            format!("{path}-beta"),
+            format!("{path}/file"),
+            format!("{path}?extra"),
+            path.replace("v1", "vv1"),
+        ] {
+            assert_eq!(web_version(&bad), None);
+        }
+    }
+
+    #[test]
+    fn sums_must_identify_one_bounded_executable() {
+        let hash = "AB".repeat(32);
+        let sums = format!("{hash}  smooth.exe\r\n");
+        let parse = |s: &str, n| web_release(Version(1, 2, 3), s, n);
+        let release = parse(&sums, 42).unwrap();
+        assert_eq!(release.sum, hash.to_lowercase());
+        assert_eq!(release.url, format!("https://github.com/{REPO}/releases/download/v1.2.3/smooth.exe"));
+        assert!(parse(&format!("\u{feff}{hash} *smooth.exe"), 42).is_some());
+        for bad in [format!("{sums}{sums}"), format!("{hash}  other.exe"), format!("{hash}  smooth.exe extra"), "xyz  smooth.exe".into(), sums.replace("AB", "ZZ")] {
+            assert!(parse(&bad, 42).is_none());
+        }
+        assert!(parse(&sums, 0).is_none());
+        assert!(parse(&sums, LARGEST + 1).is_none());
     }
     #[test]
     fn told_once() {

@@ -53,11 +53,28 @@ fn gh(args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// The public web endpoints remain available when the anonymous API quota is exhausted.
+fn web_latest(own: release::Version) -> Option<Answer> {
+    let root = format!("https://github.com/{REPO}/releases");
+    let location = web::redirect(&format!("{root}/latest")).ok()?;
+    let version = release::web_version(&location)?;
+    if version <= own {
+        return Some(Answer::Nothing);
+    }
+    let base = format!("{root}/download/v{version}");
+    let sums = web::fetch(&format!("{base}/SHA256SUMS.txt"), 65536, |_| {}).ok()?;
+    let size = web::content_length(&format!("{base}/smooth.exe")).ok()?;
+    release::web_release(version, std::str::from_utf8(&sums).ok()?, size).map(Answer::Newest)
+}
+
 pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
         let text = match web::get(&format!("https://api.github.com/{path}")) {
+            Err(e) if web::rate_limited(&e) => {
+                return link.send(Msg::Release(web_latest(release::Version::own()).unwrap_or(Answer::Silence)));
+            }
             Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
             r => r.map(Some),
         };
@@ -86,7 +103,7 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
         }
     };
     let b = match web::fetch(&r.url, LARGEST as usize, part) {
-        Err(e) if web::missing(&e) => {
+        Err(e) if web::missing(&e) && !r.api.is_empty() => {
             let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
             gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
         }
@@ -194,6 +211,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");
