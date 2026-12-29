@@ -1,6 +1,6 @@
 # Smooth 本地增强维护说明
 
-基于 fursonek/smooth 0.6.0（f8599a8）。翻译、中文日期和快速添加、输入法合成绘制、显示桌面组件均使用上游实现。不再维护外部词典与热重载入口。
+基于 fursonek/smooth 0.7.1（0b93af7）。翻译、中文日期和快速添加、输入法合成绘制、显示桌面组件均使用上游实现。不再维护外部词典与热重载入口。
 
 - `core/src/config.rs` 将旧语言代码 zh 映射到 zh-cn，提供百度选项。新配置默认检查 [个人版 Release](https://github.com/wy122804912/smooth/releases/latest)，已有配置保留原开关。可在「设置 → 关于」中开启。点击更新后校验下载大小、SHA-256 和程序版本，启动失败时尝试回滚。
 - `core/src/pinyin.rs` 和 `core/src/search.rs` 实现离线拼音、首字母和搜索快捷词。文件查询仍由 Windows 索引处理。拼音数据来自 [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)，见 [MIT 许可](PINYIN-DATA-LICENSE.txt)。
@@ -8,6 +8,10 @@
 - `core/src/feeds.rs` 和 `shell/src/jobs.rs` 保留中文地名拆分与 Photon 查询，未命中时使用原版 Open-Meteo 查询。
 
 以上源码路径均相对于 crates。
+
+## 窄屏任务栏
+
+屏幕空间不足时，Smooth 优先保留应用图标和“更多应用”入口，依次收起次要组件、精简状态区和灵动岛。空间恢复后自动展开。每块屏幕单独计算，不修改保存的布局。
 
 ## 构建与验证
 

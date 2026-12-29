@@ -41,9 +41,8 @@ pub enum Note {
 pub struct Release {
     pub version: Version,
     pub notes: Vec<Note>,
-    /// Where the program can be fetched, and the same for somebody who has signed in.
+    /// Where the program can be fetched.
     pub url: String,
-    pub api: String,
     pub size: u64,
     /// SHA-256 in small hexadecimal letters.
     pub sum: String,
@@ -63,14 +62,11 @@ pub fn read(json: &str) -> Option<Release> {
         version: Version::parse(&text(&v, "tag_name"))?,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
-        api: text(file, "url"),
         size: file.get("size")?.as_u64()?,
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -105,7 +101,6 @@ pub fn web_release(version: Version, sums: &str, size: u64) -> Option<Release> {
         version,
         notes: vec![],
         url: format!("https://github.com/{REPO}/releases/download/v{version}/{FILE}"),
-        api: String::new(),
         size,
         sum: sum?,
         page: format!("https://github.com/{REPO}/releases/tag/v{version}"),
@@ -196,7 +191,6 @@ mod tests {
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": FILE, "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/wy122804912/smooth/releases/assets/1",
                 "browser_download_url": format!("https://github.com/{REPO}/releases/download/v0.3.0/{FILE}"),
             }],
         });
@@ -238,7 +232,6 @@ mod tests {
     fn not_a_release() {
         assert_eq!(answer(|v| v["draft"] = true.into()), None);
         assert_eq!(answer(|v| v["html_url"] = "https://github.com/fursonek/smooth/releases/tag/v0.3.0".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/fursonek/smooth/releases/assets/1".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
         assert_eq!(answer(|v| v["assets"][0]["name"] = OTHER.into()), None);
