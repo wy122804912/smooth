@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.6
+
+### 蓝牙面板支持直接配对、连接和断开
+
+- 打开蓝牙面板即可扫描附近设备。点击设备行即可配对，需要确认或输入 PIN 时按 Windows 提示操作。
+- 已配对设备可直接点击连接或断开，面板会显示操作进度并核对连接状态。部分键鼠需要先唤醒，低功耗设备的断开也可能受其他应用占用影响。
+- 已配对设备和附近设备分组显示，同名设备可通过地址末四位区分。
+
 ## 0.6.5
 
 ### 修复 GitHub 限流时无法检查更新的问题

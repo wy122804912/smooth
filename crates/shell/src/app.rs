@@ -1724,6 +1724,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Quick(Quick::Bluetooth)) {
+            let _ = self.to.net.send(net::Cmd::StopDiscovery);
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1787,7 +1790,12 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Refresh);
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
-                    Quick::Wifi | Quick::Bluetooth => {
+                    Quick::Bluetooth => {
+                        self.forget_password();
+                        let _ = self.to.net.send(net::Cmd::Discover);
+                        self.after(Tick::Rescan, 10_000);
+                    }
+                    Quick::Wifi => {
                         self.forget_password();
                         self.after(Tick::Rescan, 0);
                     }
@@ -1825,6 +1833,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Quick(Quick::Bluetooth) {
+            let _ = self.to.net.send(net::Cmd::StopDiscovery);
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }

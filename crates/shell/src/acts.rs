@@ -297,7 +297,23 @@ impl App {
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
+                if on && self.panel() == Some(&What::Quick(Quick::Bluetooth)) {
+                    let _ = self.to.net.send(net::Cmd::Discover);
+                }
                 self.dirty |= topic::NET;
+            }
+            Act::DiscoverBluetooth => {
+                let n = &self.st.net;
+                if n.bluetooth == Some(true) && !n.bt_scanning && n.bt_busy.is_none() {
+                    let _ = self.to.net.send(net::Cmd::Discover);
+                }
+            }
+            Act::BluetoothDevice(id, action) => {
+                // The device may have changed state since the row was drawn.
+                let n = &self.st.net;
+                if n.bluetooth == Some(true) && n.bt_busy.is_none() && n.devices.iter().any(|d| d.id == id && d.action() == action) {
+                    let _ = self.to.net.send(net::Cmd::BluetoothDevice(id, action));
+                }
             }
             Act::Connect(ssid, ask) => {
                 if ask {
