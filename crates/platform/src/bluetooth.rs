@@ -1,6 +1,6 @@
 //! Bluetooth association endpoints. Keep discovery and pairing off the network
 //! worker so a Windows consent dialog never stalls Wi-Fi or the quick panel.
-use crate::net::{Cmd, Net};
+use crate::net::{paired, Bluetooth, BtAction, Cmd, Net};
 use crate::util::thread;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Sender};
@@ -13,52 +13,16 @@ use windows::Win32::Devices::Bluetooth::*;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::{Ioctl::FILE_DEVICE_BLUETOOTH, IO::DeviceIoControl};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BtAction {
-    Pair,
-    Connect,
-    Disconnect,
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Bluetooth {
-    pub id: String,
-    pub name: String,
-    pub paired: bool,
-    pub connected: bool,
-    pub battery: Option<u8>,
-    pub container: Option<GUID>,
-    pub address: Option<u64>,
-    pub le: bool,
-}
-
-impl Bluetooth {
-    pub fn action(&self) -> BtAction {
-        if !self.paired {
-            BtAction::Pair
-        } else if self.connected {
-            BtAction::Disconnect
-        } else {
-            BtAction::Connect
-        }
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        self.id == other.id || self.container.is_some() && self.container == other.container || self.address.is_some() && self.address == other.address
-    }
-}
-
 const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
 const CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
 const ADDRESS: &HSTRING = h!("System.Devices.Aep.DeviceAddress");
-const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
 const AEP: DeviceInformationKind = DeviceInformationKind::AssociationEndpoint;
 
 fn properties() -> windows_collections::IIterable<HSTRING> {
     vec![CONNECTED.clone(), CONTAINER.clone(), ADDRESS.clone()].into()
 }
 
-fn address(s: &str) -> Option<u64> {
+pub(crate) fn address(s: &str) -> Option<u64> {
     let digits = s.replace([':', '-'], "");
     if digits.len() != 12 {
         return None;
@@ -66,7 +30,7 @@ fn address(s: &str) -> Option<u64> {
     u64::from_str_radix(&digits, 16).ok().filter(|n| *n != 0 && *n != 0xffff_ffff_ffff)
 }
 
-fn container(d: &DeviceInformation, key: &HSTRING) -> Option<GUID> {
+pub(crate) fn container(d: &DeviceInformation, key: &HSTRING) -> Option<GUID> {
     let id = d.Properties().ok()?.Lookup(key).ok()?.cast::<IReference<GUID>>().ok()?.Value().ok()?;
     (id != GUID::zeroed() && id != GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff)).then_some(id)
 }
@@ -82,7 +46,16 @@ fn device(d: &DeviceInformation, le: bool, paired: bool) -> Option<Bluetooth> {
         return None;
     }
     let addr = d.Properties().ok()?.Lookup(ADDRESS).ok().and_then(|v| v.cast::<IReference<HSTRING>>().ok()?.Value().ok());
-    Some(Bluetooth { id, name, le, paired, container: container(d, CONTAINER), address: addr.and_then(|s| address(&s.to_string())), connected: paired && connected(d).unwrap_or(false), battery: None })
+    Some(Bluetooth {
+        id,
+        name,
+        le,
+        paired,
+        container: container(d, CONTAINER).map_or(0, |g| g.to_u128()),
+        address: addr.and_then(|s| address(&s.to_string())),
+        connected: paired && connected(d).unwrap_or(false),
+        ..Default::default()
+    })
 }
 
 fn list(paired: &[Bluetooth], nearby: &[Bluetooth]) -> Vec<Bluetooth> {
@@ -97,31 +70,6 @@ fn list(paired: &[Bluetooth], nearby: &[Bluetooth]) -> Vec<Bluetooth> {
         }
     }
     rows.sort_by_cached_key(|d| (!d.paired, !d.connected, d.name.to_lowercase(), d.id.clone()));
-    rows
-}
-
-fn paired() -> Vec<Bluetooth> {
-    let mut rows = vec![];
-    for (le, selector) in [(false, BluetoothDevice::GetDeviceSelectorFromPairingState(true)), (true, BluetoothLEDevice::GetDeviceSelectorFromPairingState(true))] {
-        let Ok(all) = selector.and_then(|s| DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&s, &properties(), AEP)?.join()) else { continue };
-        rows.extend(all.into_iter().filter_map(|d| device(&d, le, true)));
-    }
-    if rows.iter().any(|d| d.connected) {
-        let key = h!("System.Devices.ContainerId");
-        let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone(), key.clone()].into();
-        if let Ok(all) =
-            DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device).and_then(|op| op.join())
-        {
-            for dev in all {
-                let Some(level) = dev.Properties().ok().and_then(|p| p.Lookup(BATTERY).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()) else { continue };
-                let id = container(&dev, key);
-                let name = dev.Name().unwrap_or_default().to_string();
-                if let Some(row) = rows.iter_mut().find(|row| row.connected && if id.is_some() && row.container.is_some() { id == row.container } else { name.starts_with(&row.name) }) {
-                    row.battery = Some(level.min(100));
-                }
-            }
-        }
-    }
     rows
 }
 
@@ -277,7 +225,7 @@ fn perform(d: &Bluetooth, action: BtAction, held: Option<GattSession>, wake: imp
         return Ok(None);
     }
     let mut session = None;
-    let audio = d.container.is_some_and(|id| crate::bt_audio::set_connected(id, connect));
+    let audio = d.container != 0 && crate::bt_audio::set_connected(GUID::from_u128(d.container), connect);
     if !audio && connect && d.le {
         let id = BluetoothDeviceId::FromId(&HSTRING::from(&d.id))?;
         let gatt = GattSession::FromDeviceIdAsync(&id)?.join()?;
@@ -416,7 +364,7 @@ impl Controller {
             }
             _ => return,
         }
-        net.devices = list(&self.paired, &self.nearby);
+        net.listed(list(&self.paired, &self.nearby));
     }
 }
 
@@ -430,7 +378,7 @@ mod tests {
     fn preserves_namesakes_and_prefers_connected_endpoint() {
         let mut a = row("a", 1);
         a.paired = true;
-        a.container = Some(GUID::from_u128(1));
+        a.container = 1;
         let b = Bluetooth { id: "b".into(), le: true, connected: true, address: Some(2), ..a.clone() };
         assert_eq!(list(&[a, b.clone()], &[row("duplicate", 2), row("other", 3)]), vec![b, row("other", 3)]);
     }

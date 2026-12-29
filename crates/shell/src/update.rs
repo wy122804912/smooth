@@ -49,7 +49,7 @@ pub fn clean_beside(exe: &Path) {
 /// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
 /// Smooth itself never sees a password or a token.
 fn gh(args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
+    let out = Command::new(smooth_platform::util::on_path("gh.exe")?).arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 
@@ -63,7 +63,7 @@ fn web_latest(own: release::Version) -> Option<Answer> {
     }
     let base = format!("{root}/download/v{version}");
     let sums = web::fetch(&format!("{base}/SHA256SUMS.txt"), 65536, |_| {}).ok()?;
-    let size = web::content_length(&format!("{base}/smooth.exe")).ok()?;
+    let size = web::content_length(&format!("{base}/{}", release::FILE)).ok()?;
     release::web_release(version, std::str::from_utf8(&sums).ok()?, size).map(Answer::Newest)
 }
 
