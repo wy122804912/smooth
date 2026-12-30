@@ -967,3 +967,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Yapay zekâ etkinliği ve sınırlar
 Session and weekly limits, reset times and Codex activity = Oturum ve hafta sınırları, sıfırlamalar ve Codex etkinliği
 Sign in with agy = agy ile oturum açın
+Pin to top = En üste sabitle
+Unpin from top = Üstten kaldır
+Unpair = Eşleştirmeyi kaldır
+Unpair this device? = Bu cihazın eşleştirmesi kaldırılsın mı?
+Unpairing… = Eşleştirme kaldırılıyor…
+Blank icon = Boş simge
+Hidden by app = Uygulama tarafından gizlendi
+Pinned icon not reported = Sabitlenen simge alınmadı
+Refresh requested = Yenileme istendi
+Touch keyboard = Dokunmatik klavye

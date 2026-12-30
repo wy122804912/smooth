@@ -966,3 +966,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = AI 灵动岛增强
 Session and weekly limits, reset times and Codex activity = 显示会话和每周额度、重置倒计时及 Codex 任务状态
 Sign in with agy = 请运行 agy 登录
+Pin to top = 置顶
+Unpin from top = 取消置顶
+Unpair = 取消配对
+Unpair this device? = 确认取消配对？
+Unpairing… = 正在取消配对…
+Blank icon = 图标空白
+Hidden by app = 应用已隐藏
+Pinned icon not reported = 已固定，尚未收到图标
+Refresh requested = 已请求刷新
+Touch keyboard = 触摸键盘

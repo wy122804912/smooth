@@ -963,3 +963,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = KI-Aktivität und Limits
 Session and weekly limits, reset times and Codex activity = Sitzungs- und Wochenlimits, Zurücksetzung und Codex-Aktivität
 Sign in with agy = Mit agy anmelden
+Pin to top = Oben anheften
+Unpin from top = Oben lösen
+Unpair = Entkoppeln
+Unpair this device? = Dieses Gerät entkoppeln?
+Unpairing… = Wird entkoppelt…
+Blank icon = Leeres Symbol
+Hidden by app = Von der App ausgeblendet
+Pinned icon not reported = Angeheftetes Symbol nicht empfangen
+Refresh requested = Aktualisierung angefordert
+Touch keyboard = Bildschirmtastatur

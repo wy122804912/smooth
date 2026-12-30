@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.2
+
+- 应用栏放不下时，优先显示当前应用和其他运行中的应用，再显示未启动的固定应用。左右滑动即可翻页，固定顺序保持不变。
+- 快捷面板底部增加键盘按钮，手机远程操作时可以发送组合键、复制粘贴或打开屏幕键盘。
+- 托盘支持手动刷新，并在图标管理页标出隐藏、空白和暂时缺失的固定图标。
+- AI 灵动岛可显示多个任务，详情优先列出等待操作的任务。开启额度提醒后，已知周期的额度恢复时也会提示。
+- 蓝牙列表可置顶常用设备。取消配对前会再次确认。
+
 ## 0.7.1
 
 ### 个人增强版

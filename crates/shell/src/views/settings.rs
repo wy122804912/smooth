@@ -1490,6 +1490,7 @@ mod tests {
             "bar.tray_order",
             "bar.by_tray",
             "bar.tray_hidden",
+            "quick.bluetooth_pins",
             "pill.words",
             "pill.quiet",
             "search.own",

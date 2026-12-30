@@ -37,6 +37,11 @@ impl Icon {
         !self.hidden && !self.of_windows() && self.image.is_some()
     }
 
+    /// Some programs use a transparent image to blink. Keep the entry even while the picture is blank.
+    pub fn blank(&self) -> bool {
+        self.image.as_ref().is_none_or(|p| p.bgra.iter().all(|b| *b == 0))
+    }
+
     /// Volume, network, battery and notifications, which Windows itself puts there.
     pub fn of_windows(&self) -> bool {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
@@ -310,8 +315,18 @@ impl Restart {
 /// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
 /// icon here are asked again. Those that have one are left alone: they would take it away and add it again.
 fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
-    let known: Vec<u32> = icons.iter().map(|i| pid(i.hwnd)).chain([std::process::id()]).collect();
+    missing_owners(windows, icons.iter(), pid)
+}
+
+fn missing_owners<'a>(windows: impl IntoIterator<Item = isize>, known: impl Iterator<Item = &'a Icon>, pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    let known: HashSet<u32> = known.map(|i| pid(i.hwnd)).chain([0, std::process::id()]).collect();
     windows.into_iter().filter(|w| !known.contains(&pid(*w))).collect()
+}
+
+/// Explicit refresh works after automatic retries have run out, without resetting the automatic budget.
+/// Leave hidden icons and processes with a good icon alone. Re-registering them can cause flicker.
+fn manual_owners(windows: Vec<isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    missing_owners(windows, icons.iter().filter(|i| i.hidden || i.of_windows() || !i.blank()), pid)
 }
 
 /// How often each window was asked for its icon. Most programs never had one, so there has to be an end to it. What is new
@@ -633,6 +648,7 @@ const CALL: usize = 2;
 const CALLS: [u32; 3] = [3, 12, 40];
 /// Somebody looks at the icons, and one may be missing.
 const LOOK: usize = 3;
+const REFRESH: usize = 4;
 
 /// Windows of other programs that may have an icon. Many keep it in a window that only takes messages, which no broadcast
 /// reaches. Explorer has none that we would miss.
@@ -732,6 +748,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_TIMER if w.0 == LOOK => {
                 let windows = owners();
                 call(HOST.with_borrow_mut(|host| host.as_mut().map(|host| host.asked.missing(windows, &host.icons, window_pid))).unwrap_or_default());
+                LRESULT(0)
+            }
+            WM_TIMER if w.0 == REFRESH => {
+                let windows = owners();
+                let ask = HOST.with_borrow(|host| host.as_ref().map(|host| manual_owners(windows, &host.icons, window_pid)));
+                call(ask.unwrap_or_default());
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -856,6 +878,26 @@ pub fn ask_again() {
         let _ = unsafe { PostMessageW(Some(hwnd(h)), WM_TIMER, WPARAM(LOOK), LPARAM(0)) };
     }
 }
+
+/// Queue a single manual pass on the tray thread. Repeated taps share the request for three seconds.
+pub fn refresh() -> bool {
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(isize, Instant)>> = Mutex::new(None);
+    let h = WINDOW.load(Relaxed);
+    if h == 0 {
+        return false;
+    }
+    let mut last = LAST.lock().unwrap();
+    if last.is_some_and(|(window, at)| window == h && at.elapsed() < Duration::from_secs(3)) {
+        return true;
+    }
+    if unsafe { PostMessageW(Some(hwnd(h)), WM_TIMER, WPARAM(REFRESH), LPARAM(0)) }.is_err() {
+        return false;
+    }
+    *last = Some((h, Instant::now()));
+    true
+}
+
 pub fn stop() {
     let h = WINDOW.load(Relaxed);
     if h != 0 {
@@ -1116,6 +1158,29 @@ mod tests {
         let icon = Icon { hwnd: 2, ..Default::default() };
         assert_eq!(without_icon(1..=5, &[icon], owner), [3, 4]);
         assert_eq!(without_icon(1..=5, &[], owner), [1, 2, 3, 4]);
+    }
+    #[test]
+    fn manual_refresh_includes_missing_and_blank_but_not_hidden_or_working_icons() {
+        let pid = |h| match h {
+            1 | 2 => 1_000_001,
+            6 => std::process::id(),
+            _ => h as u32 + 1_000_000,
+        };
+        let pixel = |a| Some(Arc::new(Pixels { w: 1, h: 1, bgra: vec![0, 0, 0, a] }));
+        let icons = [
+            Icon { hwnd: 1, image: pixel(255), ..Default::default() },
+            Icon { hwnd: 2, image: pixel(0), ..Default::default() },
+            Icon { hwnd: 3, image: pixel(0), ..Default::default() },
+            Icon { hwnd: 4, hidden: true, ..Default::default() },
+            Icon { hwnd: 5, ..Default::default() },
+        ];
+        let mut asked = Asked::default();
+        let windows = || (1..=7).collect::<Vec<_>>();
+        for _ in 0..TRIES {
+            assert_eq!(asked.missing(windows(), &icons, pid), [7]);
+        }
+        assert_eq!(manual_owners(windows(), &icons, pid), [3, 5, 7]);
+        assert!(asked.missing(windows(), &icons, pid).is_empty());
     }
     #[test]
     fn nobody_is_asked_for_an_icon_forever() {

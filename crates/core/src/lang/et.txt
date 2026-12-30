@@ -967,3 +967,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Tehisaru tegevus ja piirangud
 Session and weekly limits, reset times and Codex activity = Seansi ja nädala piirangud, lähtestamisajad ja Codexi tegevus
 Sign in with agy = Logi sisse agy abil
+Pin to top = Kinnita üles
+Unpin from top = Eemalda ülalt
+Unpair = Tühista sidumine
+Unpair this device? = Kas tühistada selle seadme sidumine?
+Unpairing… = Sidumise tühistamine…
+Blank icon = Tühi ikoon
+Hidden by app = Rakendus peitis ikooni
+Pinned icon not reported = Kinnitatud ikooni pole saadud
+Refresh requested = Värskendus taotletud
+Touch keyboard = Puuteklaviatuur

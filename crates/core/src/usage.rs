@@ -59,6 +59,16 @@ pub fn turn(was: f32, is: f32) -> Option<Turn> {
 }
 
 impl Window {
+    /// Called for current readings, including when a known reset passes between polls.
+    /// A fresh reading after the clock has already cleared the window is not a second reset.
+    pub fn change(&self, (used, reset): (f32, i64), now: i64) -> Option<Turn> {
+        if reset > 0 && reset <= now && self.used < used && self.used < NEARLY {
+            Some(Turn::Fresh)
+        } else {
+            turn(used, self.used)
+        }
+    }
+
     /// The window as of `now`: after its reset nothing is used.
     pub fn current(&self, now: i64) -> Window {
         let over = self.resets_at > 0 && now >= self.resets_at;
@@ -744,5 +754,19 @@ mod tests {
     #[test]
     fn says_it_once() {
         assert_eq!([turn(89.0, 91.0), turn(91.0, 95.0), turn(95.0, 89.0), turn(95.0, 0.0), turn(0.0, 10.0)], [Some(Turn::NearlyOut), None, None, Some(Turn::Fresh), None]);
+    }
+
+    #[test]
+    fn a_scheduled_reset_restores_even_partly_used_limits_once() {
+        let w = Window { used: 52.0, resets_at: 400, ..Default::default() };
+        let before = (w.used, w.resets_at);
+        assert_eq!(w.current(399).change(before, 399), None);
+        let after = w.current(400);
+        assert_eq!(after.change(before, 400), Some(Turn::Fresh));
+        assert_eq!(w.current(401).change((after.used, after.resets_at), 401), None);
+        let fresh = Window { used: 2.0, resets_at: 800, ..Default::default() };
+        assert_eq!(fresh.change((after.used, after.resets_at), 401), None);
+        assert_eq!(fresh.change(before, 401), Some(Turn::Fresh));
+        assert_eq!(fresh.change((52.0, 0), 401), None);
     }
 }

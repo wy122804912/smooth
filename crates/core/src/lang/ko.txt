@@ -965,3 +965,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = AI 활동 및 한도
 Session and weekly limits, reset times and Codex activity = 세션 및 주간 한도, 재설정 시간과 Codex 활동
 Sign in with agy = agy로 로그인하세요
+Pin to top = 맨 위에 고정
+Unpin from top = 상단 고정 해제
+Unpair = 페어링 해제
+Unpair this device? = 이 장치의 페어링을 해제할까요?
+Unpairing… = 페어링 해제 중…
+Blank icon = 빈 아이콘
+Hidden by app = 앱에서 숨김
+Pinned icon not reported = 고정된 아이콘을 받지 못함
+Refresh requested = 새로 고침 요청됨
+Touch keyboard = 터치 키보드

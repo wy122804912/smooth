@@ -85,6 +85,13 @@ impl Net {
     pub fn asked(&self, d: &Bluetooth) -> Option<Asked> {
         self.asked.iter().find(|a| a.device == d.container).copied()
     }
+    /// Check the exact paired endpoint both when asking the user and when accepting their answer.
+    pub fn unpair_target(&self, id: &str) -> Option<&Bluetooth> {
+        if id.is_empty() || self.bluetooth != Some(true) || self.bt_busy.is_some() {
+            return None;
+        }
+        self.devices.iter().find(|d| d.paired && d.id == id && self.asked(d).is_none_or(|a| a.failed))
+    }
     pub(crate) fn listed(&mut self, devices: Vec<Bluetooth>) {
         // Done, or it has come or gone by itself since.
         self.asked.retain(|a| !devices.iter().any(|d| d.container == a.device && d.connected == a.connect));
@@ -620,7 +627,9 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                 }
                 // The row may have changed since the click. A second click must not repeat a pending request.
                 Cmd::Ask(device, connect)
-                    if net.bluetooth == Some(true) && net.devices.iter().any(|d| d.paired && d.audio && d.container == device && d.connected != connect && net.asked(d).is_none_or(|a| a.failed)) =>
+                    if net.bluetooth == Some(true)
+                        && net.bt_busy.is_none()
+                        && net.devices.iter().any(|d| d.paired && d.audio && d.container == device && d.connected != connect && net.asked(d).is_none_or(|a| a.failed)) =>
                 {
                     net.ask(device, connect);
                     // The driver may keep us waiting for its answer.
@@ -887,6 +896,22 @@ mod tests {
         for auth in [DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3_SAE] {
             assert!(profile_for("home", "", auth, DOT11_CIPHER_ALGO_CCMP).is_none());
         }
+    }
+    #[test]
+    fn unpair_only_an_idle_paired_device() {
+        let d = Bluetooth { id: "a".into(), paired: true, container: 1, ..Default::default() };
+        let mut n = Net { bluetooth: Some(true), devices: vec![d], ..Default::default() };
+        assert!(n.unpair_target("b").is_none());
+        assert!(n.unpair_target("a").is_some());
+        n.ask(1, true);
+        assert!(n.unpair_target("a").is_none());
+        n.in_vain(1, true);
+        assert!(n.unpair_target("a").is_some());
+        n.bt_busy = Some(("b".into(), BtAction::Pair));
+        assert!(n.unpair_target("a").is_none());
+        n.bt_busy = None;
+        n.devices[0].paired = false;
+        assert!(n.unpair_target("a").is_none());
     }
     #[test]
     fn a_device_is_asked_until_it_has_done_it() {

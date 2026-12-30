@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Tekoälyn toiminta ja rajat
 Session and weekly limits, reset times and Codex activity = Istunto- ja viikkorajat, nollausajat ja Codexin toiminta
 Sign in with agy = Kirjaudu agy:llä
+Pin to top = Kiinnitä ylimmäksi
+Unpin from top = Poista kiinnitys
+Unpair = Poista laitepari
+Unpair this device? = Poistetaanko tämän laitteen pariliitos?
+Unpairing… = Poistetaan pariliitosta…
+Blank icon = Tyhjä kuvake
+Hidden by app = Sovelluksen piilottama
+Pinned icon not reported = Kiinnitettyä kuvaketta ei ole saatu
+Refresh requested = Päivitystä pyydetty
+Touch keyboard = Kosketusnäppäimistö

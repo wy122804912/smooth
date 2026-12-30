@@ -240,6 +240,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Pill => Some(match st.pill(monitor) {
             Pill::Toast => super::note::whole(st.toast.as_ref()?),
             Pill::Limits => (format!("{} · {}", tr("AI limits"), st.pill_plan()?.name), Act::Toggle(What::Widget(Island::Ai))),
+            Pill::Codex | Pill::Agents if st.ai_task_count() > 1 => (task_summary(st), Act::Toggle(What::Widget(Island::Ai))),
             Pill::Codex => (format!("Codex · {}", tr("At work")), Act::Codex),
             Pill::Agents => match st.busy_agents()[..] {
                 [a, ..] if st.cfg.ai.pill && a.phase.waits() => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
@@ -629,6 +630,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill if matches!(ctx.fit, BarFit::BriefPill | BarFit::Clock | BarFit::Compact) => {
             let glyph = match st.pill(ctx.monitor) {
                 Pill::Idle => g::HOME,
+                task @ (Pill::Codex | Pill::Agents) if st.ai_task_count() > 1 => return brief(f, st, task),
                 Pill::Codex | Pill::Limits | Pill::Agents => g::CODE,
                 Pill::Timer => g::TIMER,
                 Pill::Media => g::PLAY,
@@ -1085,7 +1087,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let icon = st.cfg.bar.icon_size;
     let title = titles(st, ctx).0;
     f.gap(5.0);
-    let tasks = st.tasks_on(ctx.monitor);
+    let tasks = st.bar_tasks(ctx.monitor, ctx.apps);
     // Without the button there has to be another way to Start, and something else on the island.
     let start = st.cfg.bar.start_button;
     if show_start(st, tasks.len()) {
@@ -1179,7 +1181,19 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(cell(r, edge, 36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            let spot = ui.spot(cell(r, edge, 36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            if n > 0 {
+                let page = st.app_page(ctx.monitor, n, tasks.len());
+                let pages = tasks.len().div_ceil(n);
+                spot.tip = Some(format!("{} · {} / {}", tr("More apps"), page + 1, pages));
+                let len = 24.0 / pages as f32;
+                let track = if edge.upright() { rect(r.x + 3.0, r.cy() - 12.0, 2.0, 24.0) } else { rect(r.cx() - 12.0, r.bottom() - 4.0, 24.0, 2.0) };
+                ui.p.fill(track, 1.0, c.track);
+                let size = len.max(3.0);
+                let at = (24.0 - size) * page as f32 / (pages - 1) as f32;
+                let mark = if edge.upright() { rect(track.x, track.y + at, 2.0, size) } else { rect(track.x + at, track.y, size, 2.0) };
+                ui.p.fill(mark, 1.0, c.accent);
+            }
         });
     }
     if st.cfg.bar.recycle_bin {
@@ -1235,6 +1249,16 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
     let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+}
+
+fn task_summary(st: &State) -> String {
+    let count = st.ai_task_count();
+    let waiting = st.active_agents().filter(|a| a.phase.waits()).count() as u64;
+    if waiting == 0 {
+        format!("AI · {}", plural(count as u64, "agent at work", "agents at work"))
+    } else {
+        format!("AI × {count} · {}", plural(waiting, "agent waits for you", "agents wait for you"))
+    }
 }
 
 fn activity(f: &mut Flow, st: &State, waits: bool) {
@@ -1356,6 +1380,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(20.0);
             }
         },
+        Pill::Codex | Pill::Agents if st.ai_task_count() > 1 => {
+            let waits = st.active_agents().any(|a| a.phase.waits());
+            let title = task_summary(st);
+            f.gap(14.0);
+            activity(f, st, waits);
+            let width = (f.wide(&title, 13.0, 600).ceil() + 2.0).min(240.0);
+            f.add(width, |ui, r| ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text }));
+            f.gap(14.0);
+        }
         Pill::Limits => pill_limits(f, st),
         Pill::Codex => {
             f.gap(14.0);
@@ -1364,7 +1397,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             f.gap(9.0);
             f.text(tr("At work"), 12.0, 400, c.dim);
             f.gap(9.0);
-            let secs = st.codex_started.map_or(0, |t| t.elapsed().as_secs());
+            let secs = st.codex_tasks.first().map_or(0, |(_, t)| t.elapsed().as_secs());
             f.sized(&countdown(secs as i64), "88:88", 12.5, 600, c.accent);
             f.gap(14.0);
         }
@@ -1622,6 +1655,10 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
 /// round as it gets: the pill lies down for it, unless something is open there.
 fn brief(f: &mut Flow, st: &State, what: Pill) {
     let c = f.c;
+    if matches!(what, Pill::Codex | Pill::Agents) && st.ai_task_count() > 1 {
+        let color = if st.active_agents().any(|a| a.phase.waits()) { c.warn } else { c.accent };
+        return f.add(PILL_H, |ui, r| ui.center(&format!("AI ×{}", st.ai_task_count()), r, 11.0, 600, color));
+    }
     let level = |f: &mut Flow, glyph: char, v: f32| {
         f.add(PILL_H, |ui, r| {
             ui.p.ring(r.cx(), r.cy(), 16.0, 2.6, v, c.accent, c.track);

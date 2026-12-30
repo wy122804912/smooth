@@ -34,9 +34,21 @@ pub enum BtAction {
     Pair,
     Connect,
     Disconnect,
+    Unpair,
 }
 
 impl Bluetooth {
+    /// A paired device may switch between classic and LE endpoints. Never key pins by display name.
+    pub fn pin_key(&self) -> String {
+        if self.container != 0 {
+            format!("device:{:032x}", self.container)
+        } else if let Some(address) = self.address {
+            format!("bt:{address:012x}")
+        } else {
+            format!("endpoint:{}", self.id)
+        }
+    }
+
     pub fn action(&self) -> BtAction {
         if !self.paired {
             BtAction::Pair

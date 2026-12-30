@@ -917,6 +917,8 @@ pub struct PillCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickCfg {
+    /// Favourite paired devices, newest first. Only used for the Bluetooth panel.
+    pub bluetooth_pins: Vec<String>,
     /// Those that are shown, in their order.
     #[serde(deserialize_with = "known")]
     pub tiles: Vec<Tile>,
@@ -931,6 +933,14 @@ pub struct QuickCfg {
 }
 
 impl QuickCfg {
+    pub fn toggle_bluetooth_pin(&mut self, key: &str) {
+        if self.bluetooth_pins.iter().any(|p| p == key) {
+            self.bluetooth_pins.retain(|p| p != key);
+        } else {
+            self.bluetooth_pins.insert(0, key.to_owned());
+        }
+    }
+
     pub fn toggle(&mut self, t: Tile) {
         if self.tiles.contains(&t) {
             self.tiles.retain(|x| *x != t);
@@ -1205,6 +1215,7 @@ impl Default for QuickCfg {
     fn default() -> Self {
         use Tile::*;
         Self {
+            bluetooth_pins: vec![],
             tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, NightLight, Cast, Accessibility],
             percent: false,
             all_screens: false,
@@ -1535,6 +1546,15 @@ mod tests {
     fn timers_of_ones_own_stay_sensible() {
         let c = Config::parse("[home]\nbreak_minutes = 999\ntimers = [0, 45]\n");
         assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 25));
+    }
+    #[test]
+    fn bluetooth_pins_persist_and_are_optional_for_older_configurations() {
+        let mut c = Config::parse("[quick]\npercent = true");
+        assert!(c.quick.percent && c.quick.bluetooth_pins.is_empty());
+        c.quick.toggle_bluetooth_pin("device:1234");
+        c.quick.toggle_bluetooth_pin("endpoint:abc");
+        let restored = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(restored.quick.bluetooth_pins, ["endpoint:abc", "device:1234"]);
     }
     #[test]
     fn tiles_from_another_version_do_not_take_the_others_along() {

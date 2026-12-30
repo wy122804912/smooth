@@ -972,3 +972,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = نشاط الذكاء الاصطناعي وحدوده
 Session and weekly limits, reset times and Codex activity = حدود الجلسة والأسبوع وأوقات إعادة الضبط ونشاط Codex
 Sign in with agy = تسجيل الدخول باستخدام agy
+Pin to top = تثبيت في الأعلى
+Unpin from top = إلغاء التثبيت من الأعلى
+Unpair = إلغاء الإقران
+Unpair this device? = إلغاء إقران هذا الجهاز؟
+Unpairing… = جارٍ إلغاء الإقران…
+Blank icon = أيقونة فارغة
+Hidden by app = أخفاها التطبيق
+Pinned icon not reported = لم تصل الأيقونة المثبتة
+Refresh requested = طُلب التحديث
+Touch keyboard = لوحة المفاتيح باللمس

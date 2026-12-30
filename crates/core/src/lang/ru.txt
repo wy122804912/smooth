@@ -964,3 +964,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Активность и лимиты ИИ
 Session and weekly limits, reset times and Codex activity = Лимиты сеанса и недели, время сброса и активность Codex
 Sign in with agy = Войдите через agy
+Pin to top = Закрепить сверху
+Unpin from top = Открепить сверху
+Unpair = Удалить пару
+Unpair this device? = Удалить сопряжение с этим устройством?
+Unpairing… = Удаление сопряжения…
+Blank icon = Пустой значок
+Hidden by app = Скрыто приложением
+Pinned icon not reported = Закреплённый значок не получен
+Refresh requested = Запрошено обновление
+Touch keyboard = Сенсорная клавиатура

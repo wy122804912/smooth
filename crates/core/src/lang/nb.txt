@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = KI-aktivitet og grenser
 Session and weekly limits, reset times and Codex activity = Økt- og ukegrenser, tilbakestillingstider og Codex-aktivitet
 Sign in with agy = Logg på med agy
+Pin to top = Fest øverst
+Unpin from top = Løsne fra toppen
+Unpair = Opphev paring
+Unpair this device? = Oppheve paringen med denne enheten?
+Unpairing… = Opphever paring…
+Blank icon = Tomt ikon
+Hidden by app = Skjult av appen
+Pinned icon not reported = Festet ikon ikke mottatt
+Refresh requested = Oppdatering forespurt
+Touch keyboard = Berøringstastatur

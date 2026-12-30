@@ -969,3 +969,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = MI darbība un ierobežojumi
 Session and weekly limits, reset times and Codex activity = Sesijas un nedēļas limiti, atiestatīšanas laiki un Codex darbība
 Sign in with agy = Pierakstīties ar agy
+Pin to top = Piespraust augšā
+Unpin from top = Atspraust no augšas
+Unpair = Atvienot pāri
+Unpair this device? = Vai atcelt savienošanu pārī ar šo ierīci?
+Unpairing… = Atceļ savienošanu pārī…
+Blank icon = Tukša ikona
+Hidden by app = Paslēpa programma
+Pinned icon not reported = Piespraustā ikona nav saņemta
+Refresh requested = Pieprasīta atsvaidzināšana
+Touch keyboard = Skārientastatūra

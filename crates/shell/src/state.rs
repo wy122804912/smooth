@@ -64,6 +64,7 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    Keys,
     Tray,
     Wifi,
     Bluetooth,
@@ -239,6 +240,7 @@ impl Act {
 #[derive(Clone)]
 pub enum Act {
     None,
+    Shortcut(crate::keypad::Key),
     Open(What),
     Toggle(What),
     Close,
@@ -344,6 +346,7 @@ pub enum Act {
     RefreshWifi,
     Bluetooth(bool),
     DiscoverBluetooth,
+    AskUnpair(Option<String>),
     BluetoothDevice(String, os::net::BtAction),
     Airplane(bool),
     Hotspot(bool),
@@ -374,6 +377,7 @@ pub enum Act {
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
+    RefreshTray,
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
@@ -637,7 +641,10 @@ pub struct State {
     pub names: HashMap<String, String>,
     /// The profiles of browsers that have had a window, by the id of their button.
     pub profiles: HashMap<String, Profile>,
+    pub modifiers: u8,
     pub active: isize,
+    /// Monitor -> (buttons per page, index of the page). Never persisted.
+    app_pages: HashMap<isize, (usize, usize)>,
     pub attention: HashSet<isize>,
     /// Apps whose icon in the notification area blinks, with that icon.
     pub blinking: HashMap<String, os::tray::Icon>,
@@ -672,6 +679,8 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    /// Exact endpoint shown in the unpair confirmation.
+    pub bt_unpair: Option<String>,
     pub battery: Option<os::power::Battery>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
@@ -707,7 +716,7 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
-    pub codex_started: Option<Instant>,
+    pub codex_tasks: Vec<(u64, Instant)>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -874,7 +883,9 @@ impl State {
             left_out: vec![],
             names: Default::default(),
             profiles: Default::default(),
+            modifiers: 0,
             active: 0,
+            app_pages: HashMap::new(),
             attention: Default::default(),
             blinking: Default::default(),
             closed: vec![],
@@ -883,7 +894,7 @@ impl State {
             progress: Default::default(),
             numbers: Default::default(),
             agents: None,
-            codex_started: None,
+            codex_tasks: vec![],
             tasks: vec![],
             jumps: vec![],
             in_tray: false,
@@ -900,6 +911,7 @@ impl State {
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
+            bt_unpair: None,
             battery: None,
             saver: 0,
             can_hibernate: false,
@@ -1257,6 +1269,34 @@ impl State {
         let key = self.key(monitor);
         self.cfg.bar.islands().filter(move |i| self.cfg.bar.is_on(*i, key))
     }
+    pub fn first_apps(&mut self) {
+        self.app_pages.clear();
+    }
+    pub fn app_page(&self, monitor: isize, slots: usize, total: usize) -> usize {
+        self.app_pages.get(&monitor).filter(|(width, _)| *width == slots).map_or(0, |(_, page)| (*page).min(total.saturating_sub(1) / slots.max(1)))
+    }
+    pub fn turn_apps(&mut self, monitor: isize, slots: usize, forward: bool) {
+        let total = self.tasks_on(monitor).len();
+        if slots == 0 || slots >= total {
+            return;
+        }
+        let pages = total.div_ceil(slots);
+        let current = self.app_page(monitor, slots, total);
+        let next = if forward { (current + 1) % pages } else { (current + pages - 1) % pages };
+        self.app_pages.insert(monitor, (slots, next));
+    }
+    /// Use the same temporary order for the strip and its overflow panel.
+    pub fn bar_tasks(&self, monitor: isize, slots: usize) -> Vec<Task> {
+        let mut tasks = self.tasks_on(monitor);
+        if slots > 0 && tasks.len() > slots {
+            tasks.sort_by_key(|t| (!t.windows.contains(&self.active), t.windows.is_empty()));
+            let page = self.app_page(monitor, slots, tasks.len());
+            // A final short page shares its leading icons with the previous page.
+            let first = (page * slots).min(tasks.len() - slots);
+            tasks.rotate_left(first);
+        }
+        tasks
+    }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
         let all = self.apps_on(monitor);
@@ -1397,7 +1437,7 @@ impl State {
     pub fn pill_rest(&self) -> Pill {
         if self.timer.is_some() {
             Pill::Timer
-        } else if self.cfg.ai.pill && self.codex_started.is_some() {
+        } else if self.cfg.ai.pill && !self.codex_tasks.is_empty() {
             Pill::Codex
         } else if self.cfg.ai.pill && !self.busy_agents().is_empty() {
             Pill::Agents
@@ -1480,15 +1520,28 @@ impl State {
     pub fn program(&self, a: &Agent) -> Option<&os::apps::App> {
         self.app_by(a.by).or_else(|| self.app(self.owner.get(&self.window(a)?.hwnd)?))
     }
+    /// Waiting agents take priority on the pill, but must not hide other tasks in the panel.
+    pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.iter().flatten().filter(|a| match self.cfg.alerts.of(a.by) {
+            Agents::Off => false,
+            Agents::Needed => a.phase.waits(),
+            Agents::All => a.phase.waits() || a.phase == Phase::Working,
+        })
+    }
+    pub fn ai_task_count(&self) -> usize {
+        if self.cfg.ai.pill {
+            self.codex_tasks.len() + self.active_agents().count()
+        } else {
+            0
+        }
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
-        let all = || self.agents.iter().flatten();
-        let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
-        if waiting.is_empty() {
-            all().filter(|a| a.phase == Phase::Working && self.cfg.alerts.of(a.by) == Agents::All).collect()
-        } else {
-            waiting
+        let mut busy: Vec<_> = self.active_agents().collect();
+        if busy.iter().any(|a| a.phase.waits()) {
+            busy.retain(|a| a.phase.waits());
         }
+        busy
     }
     /// What an app wears on its icon: the picture of its first window that has one, or else its number.
     pub fn badge(&self, t: &Task) -> Option<Badge> {
@@ -1566,6 +1619,29 @@ impl State {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    #[test]
+    fn app_pages_are_local_and_do_not_reorder_pins() {
+        let mut st = with(vec![]);
+        st.active = 5;
+        st.tasks = (1..=6).map(|i: isize| Task { id: i.to_string(), windows: if [2, 4, 5].contains(&i) { vec![i] } else { vec![] }, pinned: true }).collect();
+        let original = st.tasks.clone();
+        let ids = |st: &State, m| st.bar_tasks(m, 2).into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&st, 1), ["5", "2", "4", "1", "3", "6"]);
+        st.turn_apps(1, 2, true);
+        assert_eq!(ids(&st, 1)[0], "4");
+        assert_eq!(ids(&st, 2)[0], "5");
+        st.turn_apps(1, 2, false);
+        assert_eq!(ids(&st, 1)[0], "5");
+        st.turn_apps(1, 2, false);
+        assert_eq!(ids(&st, 1)[0], "3");
+        st.turn_apps(1, 4, true);
+        assert_eq!(st.bar_tasks(1, 4)[0].id, "4");
+        st.first_apps();
+        assert_eq!(ids(&st, 1)[0], "5");
+        assert_eq!(st.bar_tasks(1, 6), original);
+        assert_eq!(st.bar_tasks(1, 0), original);
+        assert_eq!(st.tasks, original);
+    }
     fn with(apps: Vec<os::apps::App>) -> State {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.apps = apps;
@@ -1923,11 +1999,17 @@ pub mod tests {
         assert_eq!(st.pill(0), Pill::Limits);
         st.cfg.ai.accounts.insert("a".into(), smooth_core::config::Showing::Hidden);
         assert_eq!(st.pill(0), Pill::Idle);
-        st.codex_started = Some(Instant::now());
+        st.codex_tasks = vec![(1, Instant::now())];
         assert_eq!(st.pill(0), Pill::Codex);
         st.cfg.alerts.agents = Agents::Needed;
         st.agents = Some(vec![Agent { id: "1".into(), title: "test".into(), project: String::new(), run: String::new(), phase: Phase::Approval, by: Maker::T3, within: vec![] }]);
         assert_eq!(st.pill(0), Pill::Agents);
+        assert_eq!(st.ai_task_count(), 2);
+        st.agents.as_mut().unwrap().push(Agent { id: "2".into(), title: "another".into(), project: String::new(), run: String::new(), phase: Phase::Working, by: Maker::T3, within: vec![] });
+        assert_eq!(st.ai_task_count(), 2, "only requests are enabled");
+        st.cfg.alerts.agents = Agents::All;
+        assert_eq!(st.ai_task_count(), 3);
+        assert_eq!(st.busy_agents().len(), 1, "show requests first");
         st.volume_until = Some(Instant::now() + Duration::from_secs(1));
         assert_eq!(st.pill(0), Pill::Volume);
     }

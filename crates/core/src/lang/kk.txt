@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = ЖИ белсенділігі және шектері
 Session and weekly limits, reset times and Codex activity = Сеанс пен апта шектері, жаңарту уақыты және Codex белсенділігі
 Sign in with agy = agy арқылы кіру
+Pin to top = Жоғарыға бекіту
+Unpin from top = Жоғарыдан босату
+Unpair = Жұпты ажырату
+Unpair this device? = Осы құрылғымен жұпты ажырату керек пе?
+Unpairing… = Жұп ажыратылуда…
+Blank icon = Бос белгіше
+Hidden by app = Қолданба жасырған
+Pinned icon not reported = Бекітілген белгіше алынбады
+Refresh requested = Жаңарту сұралды
+Touch keyboard = Сенсорлық пернетақта

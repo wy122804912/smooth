@@ -966,3 +966,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = এআই কাজ ও সীমা
 Session and weekly limits, reset times and Codex activity = সেশন ও সাপ্তাহিক সীমা, রিসেটের সময় ও Codex-এর কাজ
 Sign in with agy = agy দিয়ে সাইন ইন করুন
+Pin to top = উপরে পিন করুন
+Unpin from top = উপর থেকে পিন সরান
+Unpair = পেয়ারিং বাতিল করুন
+Unpair this device? = এই ডিভাইসের পেয়ারিং বাতিল করবেন?
+Unpairing… = পেয়ারিং বাতিল হচ্ছে…
+Blank icon = ফাঁকা আইকন
+Hidden by app = অ্যাপ লুকিয়েছে
+Pinned icon not reported = পিন করা আইকন পাওয়া যায়নি
+Refresh requested = রিফ্রেশের অনুরোধ পাঠানো হয়েছে
+Touch keyboard = টাচ কিবোর্ড

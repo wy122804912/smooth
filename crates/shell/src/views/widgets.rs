@@ -18,6 +18,9 @@ const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
+fn app_columns(ctx: Ctx) -> usize {
+    (((ctx.w - 40.0) / 84.0).floor() as usize).clamp(1, 5)
+}
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
     if st.cfg.bar.edge.upright() {
@@ -42,14 +45,14 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
+            Island::Ai => (404.0_f32.min((ctx.w - 16.0).max(1.0)), (PAD * 2.0 + 34.0 + if ai_empty(st) { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
-                (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
+                (n.min(app_columns(ctx)) as f32 * 84.0 + 24.0, (n.div_ceil(app_columns(ctx)) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
         },
@@ -171,7 +174,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Apps => {
             let n = st.tasks_on(ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
-            ui.out.body = Some((ui.p.area().inset(12.0, 12.0), n.div_ceil(5) as f32 * 86.0));
+            ui.out.body = Some((ui.p.area().inset(12.0, 12.0), n.div_ceil(app_columns(ui.ctx)) as f32 * 86.0));
         }
         _ => {}
     }
@@ -180,9 +183,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The apps there was no room for on the bar.
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let tasks = st.tasks_on(ui.ctx.monitor);
+    let tasks = st.bar_tasks(ui.ctx.monitor, ui.ctx.apps);
     let mut a = ui.p.area();
-    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(5) {
+    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(app_columns(ui.ctx)) {
         let mut line = a.cut_top(86.0);
         for t in row {
             let r = line.cut_left(84.0).inset(2.0, 2.0);
@@ -420,12 +423,52 @@ fn group_height(group: &[&Plan]) -> f32 {
     let line = if named(group) { LINE } else { 0.0 };
     26.0 + HEAD + group.iter().map(|p| line + p.windows.len().div_ceil(2) as f32 * PAIR + NEXT).sum::<f32>() - NEXT
 }
+const TASK_ROW: f32 = 40.0;
+fn tasks_height(count: usize) -> f32 {
+    HEAD + 20.0 + TASK_ROW * count as f32
+}
+fn ai_empty(st: &State) -> bool {
+    st.ai_task_count() == 0 && plans(st).next().is_none()
+}
 fn plans_height(st: &State) -> f32 {
     // The scroll extent and the space reserved by size() must agree. A gap
     // belongs between cards, never after the last one.
     let now = utc(st);
     let all: Vec<f32> = if st.cfg.ai.grouped { groups(st).iter().map(|g| group_height(g)).collect() } else { plans(st).map(|p| plan_height(p, now)).collect() };
-    all.iter().sum::<f32>() + GAP * all.len().saturating_sub(1) as f32
+    let tasks = st.ai_task_count();
+    let extra = if tasks == 0 { 0.0 } else { tasks_height(tasks) + if all.is_empty() { 0.0 } else { GAP } };
+    all.iter().sum::<f32>() + GAP * all.len().saturating_sub(1) as f32 + extra
+}
+
+/// Do not place session paths, prompts or chat titles in the UI or accessibility tree.
+fn ai_tasks(ui: &mut Ui, mut a: Rect, count: usize) {
+    let st = ui.st;
+    ui.card(a);
+    a = a.inset(10.0, 10.0);
+    ui.text(&format!("{} · {count}", tr("Tasks")), a.cut_top(HEAD).inset(6.0, 0.0), 14.0, 600, ui.c.text);
+    let mut row = |name: String, status: String, waits: bool, action: Act| {
+        let r = a.cut_top(TASK_ROW).inset(0.0, 1.0);
+        let spot = ui.spot(r, &name, 10.0, action);
+        spot.detail = status.clone();
+        spot.tip = Some(format!("{name} · {status}"));
+        let mut words = r.inset(6.0, 0.0);
+        let icon = words.cut_left(24.0);
+        ui.p.icon(if waits { g::BELL } else { g::CODE }, icon, 15.0, if waits { ui.c.warn } else { ui.c.accent });
+        words.cut_left(6.0);
+        let right = words.cut_right((ui.p.measure(&status, 12.5, 400) + 4.0).min(words.w * 0.58));
+        words.cut_right(6.0);
+        ui.text(&name, words, 13.0, 600, ui.c.text);
+        ui.right(&status, right, 12.5, 400, if waits { ui.c.warn } else { ui.c.dim });
+    };
+    let mut agents: Vec<_> = st.active_agents().enumerate().collect();
+    agents.sort_by_key(|(_, a)| !a.phase.waits());
+    for (i, agent) in agents {
+        row(format!("{} #{}", agent.by.name(), i + 1), doing(agent.phase).into(), agent.phase.waits(), Act::Agent(agent.id.clone()));
+    }
+    for (id, start) in &st.codex_tasks {
+        let duration = smooth_core::date::countdown(start.elapsed().as_secs() as i64);
+        row(format!("Codex #{id}"), format!("{} · {duration}", tr("At work")), false, Act::Codex);
+    }
 }
 
 fn limits(ui: &mut Ui, mut a: Rect) {
@@ -437,7 +480,7 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
-    if plans(st).next().is_none() {
+    if ai_empty(st) {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
         ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
@@ -751,6 +794,11 @@ pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Ai) {
+        let tasks = st.ai_task_count();
+        if tasks > 0 {
+            ai_tasks(ui, a.cut_top(tasks_height(tasks)), tasks);
+            a.cut_top(GAP);
+        }
         if st.cfg.ai.grouped {
             for g in groups(st) {
                 group(ui, a.cut_top(group_height(&g)), &g);
@@ -810,6 +858,19 @@ mod tests {
         st.cfg.ai.accounts.insert("5".into(), Showing::Hidden);
         assert_eq!(plans(&st).count(), 4);
         assert_eq!(size(&st, ctx, &panel).1, PAD * 2.0 + 34.0 + plans_height(&st));
+    }
+
+    #[test]
+    fn tasks_fit_without_accounts_and_scroll_together_with_limits() {
+        let mut st = example();
+        st.cfg.ai.pill = true;
+        st.codex_tasks = vec![(1, std::time::Instant::now()), (2, std::time::Instant::now())];
+        assert!(!ai_empty(&st));
+        assert_eq!(plans_height(&st), tasks_height(2));
+        st.accounts.push(Plan::default());
+        let with_tasks = plans_height(&st);
+        st.cfg.ai.pill = false;
+        assert_eq!(with_tasks - plans_height(&st), tasks_height(2) + GAP);
     }
 
     #[test]

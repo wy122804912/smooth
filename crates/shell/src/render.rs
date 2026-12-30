@@ -139,11 +139,23 @@ fn over(st: &State) -> Toast {
     Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Timer(false) }
 }
 
+fn ai_tasks(st: &mut State) {
+    st.cfg.ai.pill = true;
+    st.cfg.alerts.agents = Agents::All;
+    let now = Instant::now();
+    st.codex_tasks = vec![(1, now - Duration::from_secs(151)), (2, now - Duration::from_secs(80))];
+    st.agents = Some(vec![agent("Build", Phase::Approval)]);
+}
+
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "ai-tasks" => {
+            ai_tasks(st);
+            What::Widget(Island::Ai)
+        }
         "agy" => {
             st.cfg.ai.agy = smooth_core::config::Agy::Wsl;
             st.agy_status = crate::agy::Status::Ready;
@@ -365,6 +377,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "keypad" => What::Quick(Quick::Keys),
         "quick-drives" => {
             let disk = |letter, label: &str, free: u64| os::stats::Disk { letter, label: label.into(), free: free << 30, total: 256 << 30, busy: 0.0 };
             st.drives = vec![os::drives::Drive { number: 2, disks: vec![disk('E', "Holiday", 28)] }, os::drives::Drive { number: 3, disks: vec![disk('F', "Backup", 81), disk('G', "Photos", 40)] }];
@@ -432,10 +445,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.wifi_ask, st.wifi_open, st.net.joining) = (None, Some("Lighthouse".into()), Some("Library".into()));
             What::Quick(Quick::Wifi)
         }
-        "bluetooth" | "bluetooth-scanning" | "bluetooth-pairing" | "bluetooth-failed" => {
+        "bluetooth" | "bluetooth-scanning" | "bluetooth-pairing" | "bluetooth-unpair" | "bluetooth-failed" => {
             match name {
                 "bluetooth-scanning" => st.net.bt_scanning = true,
                 "bluetooth-pairing" => st.net.bt_busy = Some(("Keyboard".into(), os::net::BtAction::Pair)),
+                "bluetooth-unpair" => st.bt_unpair = Some("Kitchen speaker".into()),
                 "bluetooth-failed" => st.net.bt_error = Some("Kitchen speaker".into()),
                 _ => {}
             }
@@ -615,8 +629,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }
                     "codex" => {
                         st.cfg.ai.pill = true;
-                        st.codex_started = Some(Instant::now());
+                        st.codex_tasks = vec![(1, Instant::now())];
+                        st.agents = None;
                     }
+                    "tasks" => ai_tasks(st),
                     "approval" => {
                         st.cfg.ai.pill = true;
                         st.agents = Some(vec![agent("Smooth", Phase::Approval)]);

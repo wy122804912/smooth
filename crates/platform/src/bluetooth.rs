@@ -202,6 +202,18 @@ fn release(session: &GattSession) {
 fn perform(d: &Bluetooth, action: BtAction, held: Option<GattSession>, wake: impl FnOnce()) -> Result<Option<GattSession>> {
     let dev = current(&d.id)?;
     let pairing = dev.Pairing()?;
+    if action == BtAction::Unpair {
+        if let Some(session) = &held {
+            release(session);
+        }
+        if pairing.IsPaired()? {
+            let result = pairing.UnpairAsync()?.join()?.Status()?;
+            if !matches!(result, DeviceUnpairingResultStatus::Unpaired | DeviceUnpairingResultStatus::AlreadyUnpaired) {
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
+        }
+        return Ok(None);
+    }
     if action == BtAction::Pair {
         if !pairing.IsPaired()? {
             let result = pairing.PairAsync()?.join()?.Status()?;
@@ -316,7 +328,8 @@ impl Controller {
         if net.bluetooth != Some(true) || net.bt_busy.is_some() {
             return;
         }
-        let Some(d) = net.devices.iter().find(|d| d.id == id && d.action() == action).cloned() else { return };
+        let target = if action == BtAction::Unpair { net.unpair_target(&id) } else { net.devices.iter().find(|d| d.id == id && d.action() == action) };
+        let Some(d) = target.cloned() else { return };
         self.operation += 1;
         let op = self.operation;
         net.bt_busy = Some((id.clone(), action));
@@ -355,6 +368,8 @@ impl Controller {
                     net.bt_wake = None;
                     if action == BtAction::Pair {
                         self.nearby.retain(|d| d.id != id);
+                    } else if action == BtAction::Unpair {
+                        self.paired.retain(|d| d.id != id);
                     } else if let Some(d) = self.paired.iter_mut().find(|d| d.id == id) {
                         d.connected = action == BtAction::Connect;
                     }

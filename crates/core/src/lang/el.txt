@@ -967,3 +967,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Δραστηριότητα και όρια ΤΝ
 Session and weekly limits, reset times and Codex activity = Όρια περιόδου και εβδομάδας, ώρες επαναφοράς και δραστηριότητα Codex
 Sign in with agy = Σύνδεση με agy
+Pin to top = Καρφίτσωμα στην κορυφή
+Unpin from top = Ξεκαρφίτσωμα από την κορυφή
+Unpair = Κατάργηση ζεύξης
+Unpair this device? = Να καταργηθεί η ζεύξη με αυτή τη συσκευή;
+Unpairing… = Κατάργηση ζεύξης…
+Blank icon = Κενό εικονίδιο
+Hidden by app = Απόκρυψη από την εφαρμογή
+Pinned icon not reported = Δεν ελήφθη το καρφιτσωμένο εικονίδιο
+Refresh requested = Ζητήθηκε ανανέωση
+Touch keyboard = Πληκτρολόγιο αφής

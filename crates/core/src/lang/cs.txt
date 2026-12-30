@@ -963,3 +963,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Aktivita a limity AI
 Session and weekly limits, reset times and Codex activity = Limity relace a týdne, obnovení a aktivita Codex
 Sign in with agy = Přihlaste se pomocí agy
+Pin to top = Připnout nahoru
+Unpin from top = Odepnout shora
+Unpair = Zrušit párování
+Unpair this device? = Zrušit párování tohoto zařízení?
+Unpairing… = Rušení párování…
+Blank icon = Prázdná ikona
+Hidden by app = Skryto aplikací
+Pinned icon not reported = Připnutá ikona nedorazila
+Refresh requested = Vyžádáno obnovení
+Touch keyboard = Dotyková klávesnice

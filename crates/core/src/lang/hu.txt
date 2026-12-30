@@ -964,3 +964,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = MI-aktivitás és limitek
 Session and weekly limits, reset times and Codex activity = Munkamenet- és heti limitek, visszaállítás és Codex-aktivitás
 Sign in with agy = Bejelentkezés az agy használatával
+Pin to top = Rögzítés felül
+Unpin from top = Rögzítés feloldása
+Unpair = Párosítás törlése
+Unpair this device? = Törli az eszköz párosítását?
+Unpairing… = Párosítás törlése…
+Blank icon = Üres ikon
+Hidden by app = Az alkalmazás elrejtette
+Pinned icon not reported = Nem érkezett meg a rögzített ikon
+Refresh requested = Frissítés kérve
+Touch keyboard = Érintőbillentyűzet

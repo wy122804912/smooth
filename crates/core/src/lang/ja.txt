@@ -966,3 +966,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = AI の動作と上限
 Session and weekly limits, reset times and Codex activity = セッションと週の上限、リセット時間、Codex の動作
 Sign in with agy = agy でログインしてください
+Pin to top = 上部に固定
+Unpin from top = 上部の固定を解除
+Unpair = ペアリング解除
+Unpair this device? = このデバイスのペアリングを解除しますか？
+Unpairing… = ペアリングを解除中…
+Blank icon = 空のアイコン
+Hidden by app = アプリが非表示に設定
+Pinned icon not reported = 固定したアイコンを未受信
+Refresh requested = 更新を要求しました
+Touch keyboard = タッチ キーボード

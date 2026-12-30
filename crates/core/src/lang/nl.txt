@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = AI-activiteit en limieten
 Session and weekly limits, reset times and Codex activity = Sessie- en weeklimieten, resettijden en Codex-activiteit
 Sign in with agy = Aanmelden met agy
+Pin to top = Bovenaan vastmaken
+Unpin from top = Bovenaan losmaken
+Unpair = Ontkoppelen
+Unpair this device? = Dit apparaat ontkoppelen?
+Unpairing… = Ontkoppelen…
+Blank icon = Leeg pictogram
+Hidden by app = Verborgen door de app
+Pinned icon not reported = Vastgemaakt pictogram niet ontvangen
+Refresh requested = Vernieuwen aangevraagd
+Touch keyboard = Schermtoetsenbord

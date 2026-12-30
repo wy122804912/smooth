@@ -10,6 +10,7 @@ mod icons;
 mod input;
 mod install;
 mod jobs;
+mod keypad;
 mod layout;
 mod overlay;
 mod pick;

@@ -971,3 +971,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Activitat i límits d’IA
 Session and weekly limits, reset times and Codex activity = Límits de sessió i setmanals, hores de reinici i activitat de Codex
 Sign in with agy = Inicia la sessió amb agy
+Pin to top = Fixa a dalt
+Unpin from top = Desfixa de dalt
+Unpair = Desemparella
+Unpair this device? = Vols desemparellar aquest dispositiu?
+Unpairing… = S’està desemparellant…
+Blank icon = Icona buida
+Hidden by app = Oculta per l’aplicació
+Pinned icon not reported = No s’ha rebut la icona fixada
+Refresh requested = S’ha sol·licitat l’actualització
+Touch keyboard = Teclat tàctil

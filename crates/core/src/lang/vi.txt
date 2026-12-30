@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Hoạt động và hạn mức AI
 Session and weekly limits, reset times and Codex activity = Hạn mức phiên và tuần, thời gian đặt lại và hoạt động Codex
 Sign in with agy = Đăng nhập bằng agy
+Pin to top = Ghim lên đầu
+Unpin from top = Bỏ ghim trên đầu
+Unpair = Hủy ghép đôi
+Unpair this device? = Hủy ghép đôi thiết bị này?
+Unpairing… = Đang hủy ghép đôi…
+Blank icon = Biểu tượng trống
+Hidden by app = Ứng dụng đã ẩn
+Pinned icon not reported = Chưa nhận được biểu tượng đã ghim
+Refresh requested = Đã yêu cầu làm mới
+Touch keyboard = Bàn phím cảm ứng

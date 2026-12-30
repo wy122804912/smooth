@@ -810,9 +810,11 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
 #[derive(Default)]
 pub struct CodexActivity {
     sessions: Vec<Session>,
+    next_id: u64,
 }
 
 struct Session {
+    id: u64,
     path: PathBuf,
     len: u64,
     started: Option<Instant>,
@@ -820,8 +822,11 @@ struct Session {
 }
 
 impl CodexActivity {
-    pub fn started(&self) -> Option<Instant> {
-        self.sessions.iter().filter_map(|s| s.started).min()
+    /// Only anonymous session numbers and observed start times leave the reader.
+    pub fn running(&self) -> Vec<(u64, Instant)> {
+        let mut tasks: Vec<_> = self.sessions.iter().filter_map(|s| Some((s.id, s.started?))).collect();
+        tasks.sort_by_key(|&(id, start)| (start, id));
+        tasks
     }
 
     pub fn completed(&self) -> bool {
@@ -839,7 +844,7 @@ impl CodexActivity {
                 let len = f.metadata().ok()?.len();
                 let prev = old.iter().find(|s| s.path == path && s.len <= len);
                 let offset = prev.map_or(0, |s| s.len).max(len.saturating_sub(256 * 1024));
-                let mut session = Session { path, len: offset, started: prev.and_then(|s| s.started), completed: false };
+                let mut session = Session { id: prev.map_or(0, |s| s.id), path, len: offset, started: prev.and_then(|s| s.started), completed: false };
                 if len > offset {
                     f.seek(SeekFrom::Start(offset)).ok()?;
                     let mut bytes = Vec::new();
@@ -851,6 +856,10 @@ impl CodexActivity {
                             session.started = (event == "task_started").then(Instant::now);
                         }
                     }
+                }
+                if session.started.is_some() && session.id == 0 {
+                    self.next_id += 1;
+                    session.id = self.next_id;
                 }
                 Some(session)
             })
@@ -1029,28 +1038,50 @@ mod activity_tests {
         writeln!(file, "{}", event("task_complete")).unwrap();
         write!(file, "{}", event("task_started")).unwrap();
         activity.refresh(files(), 100);
-        assert!(!activity.completed() && activity.started().is_none());
+        assert!(!activity.completed() && activity.running().is_empty());
         writeln!(file).unwrap();
         activity.refresh(files(), 101);
-        let start = activity.started().unwrap();
+        let start = activity.running();
+        assert_eq!(start.len(), 1);
         writeln!(file, "{}", event("token_count")).unwrap();
         activity.refresh(files(), 102);
-        assert_eq!(activity.started(), Some(start));
+        assert_eq!(activity.running(), start);
         writeln!(file, "{}", event("turn_aborted")).unwrap();
         activity.refresh(files(), 103);
-        assert!(!activity.completed() && activity.started().is_none());
+        assert!(!activity.completed() && activity.running().is_empty());
         writeln!(file, "{}", event("task_started")).unwrap();
         activity.refresh(files(), 104);
         writeln!(file, "{}", event("task_complete")).unwrap();
         activity.refresh(files(), 105);
-        assert!(activity.completed() && activity.started().is_none());
+        assert!(activity.completed() && activity.running().is_empty());
         activity.refresh(files(), 106);
         assert!(!activity.completed());
         writeln!(file, "{}", event("task_started")).unwrap();
         activity.refresh(files(), 107);
         activity.refresh(files(), 1001);
-        assert!(activity.started().is_none());
+        assert!(activity.running().is_empty());
         drop(file);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_tasks_keep_their_identity_as_files_change_order() {
+        let a = std::env::temp_dir().join(format!("smooth-first-{}.jsonl", std::process::id()));
+        let b = a.with_extension("other");
+        let event = |name: &str| format!("{}\n", serde_json::json!({"type":"event_msg","payload":{"type":name}}));
+        let start = event("task_started");
+        std::fs::write(&a, &start).unwrap();
+        std::fs::write(&b, &start).unwrap();
+        let mut activity = CodexActivity::default();
+        activity.refresh(vec![(100, a.clone()), (100, b.clone())], 100);
+        let both = activity.running();
+        assert_eq!(both.len(), 2);
+        assert_ne!(both[0].0, both[1].0);
+        std::fs::write(&a, start + &event("task_complete")).unwrap();
+        activity.refresh(vec![(100, b.clone()), (101, a.clone())], 101);
+        assert_eq!(activity.running(), [both[1]]);
+        assert!(activity.completed());
+        std::fs::remove_file(a).unwrap();
+        std::fs::remove_file(b).unwrap();
     }
 }

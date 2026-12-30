@@ -25,10 +25,37 @@ fn tray(st: &State) -> Vec<usize> {
         st.tray_icons()
     }
 }
-/// All that can be pinned, and last those that are hidden.
-fn every_tray(st: &State) -> Vec<usize> {
-    let hidden = |i: &usize| st.tray[*i].available() && st.cfg.bar.tray_hidden.contains(&st.tray[*i].pin_key);
-    st.tray_icons().into_iter().chain((0..st.tray.len()).filter(hidden)).collect()
+#[derive(Debug, PartialEq)]
+enum TrayRow<'a> {
+    Missing(&'a str),
+    Received(usize),
+}
+
+/// A pin can belong to an app that is not running. Only report what the tray actually received.
+fn every_tray(st: &State) -> Vec<TrayRow<'_>> {
+    let bar = &st.cfg.bar;
+    let absent = bar.tray_pins.iter().filter(|k| !st.tray.iter().any(|i| i.pin_key == **k)).map(|k| TrayRow::Missing(k));
+    let visible = st.tray_icons().into_iter().map(TrayRow::Received);
+    let other = st.tray.iter().enumerate().filter(|(_, i)| !i.of_windows() && (!i.available() || bar.tray_hidden.contains(&i.pin_key))).map(|(i, _)| TrayRow::Received(i));
+    absent.chain(visible).chain(other).collect()
+}
+
+fn pin_name(key: &str) -> &str {
+    if let Some(id) = key.strip_prefix("guid:") {
+        return id;
+    }
+    let name = key.strip_prefix("app:").or_else(|| key.strip_prefix("class:")).unwrap_or(key);
+    name.rsplit_once(':').map_or(name, |(app, _)| app)
+}
+
+fn tray_status(st: &State, item: &TrayRow<'_>) -> Option<&'static str> {
+    match item {
+        TrayRow::Missing(_) => Some("Pinned icon not reported"),
+        TrayRow::Received(i) if st.tray[*i].hidden => Some("Hidden by app"),
+        TrayRow::Received(i) if st.cfg.bar.tray_hidden.contains(&st.tray[*i].pin_key) => Some("Hidden"),
+        TrayRow::Received(i) if st.tray[*i].blank() => Some("Blank icon"),
+        _ => None,
+    }
 }
 
 fn tray_label(st: &State, i: usize) -> String {
@@ -80,6 +107,33 @@ fn icons_behind_the_arrow_take_no_more_room_than_they_need() {
     let shape = |n: usize| (across(n), n.div_ceil(across(n)));
     assert_eq!([0, 1, 5, 6, 7, 11, 16, 20, 40].map(shape), [(1, 0), (1, 1), (5, 1), (3, 2), (4, 2), (6, 2), (6, 3), (5, 4), (6, 7)]);
     assert!((6..25).all(|n| n % across(n) != 1), "none is alone in the last row");
+}
+#[test]
+fn tray_diagnostics_distinguish_missing_blank_and_both_kinds_of_hidden() {
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+    let mut st = State::new(Default::default(), look);
+    st.cfg.general.replace_taskbar = true;
+    st.cfg.bar.tray_arrow = false;
+    assert!(foot_height(&st, W - 2. * PAD) > 36.0, "refresh stays accessible even before the first icon arrives");
+    let icon = |key: &str, hidden, alpha: Option<u8>| {
+        let mut i = smooth_platform::tray::Icon::default();
+        i.pin_key = key.to_string();
+        i.hidden = hidden;
+        i.image = alpha.map(|a| smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![0, 0, 0, a] }.into());
+        i
+    };
+    st.tray = vec![icon("normal", false, Some(255)), icon("blank", false, Some(0)), icon("hidden", false, Some(255)), icon("suppressed", true, None), icon("empty", false, None)];
+    st.cfg.bar.tray_hidden = vec!["hidden".into()];
+    st.cfg.bar.tray_pins = vec!["app:chat:7".into(), "blank".into(), "suppressed".into()];
+    let rows = every_tray(&st);
+    assert_eq!(rows[0], TrayRow::Missing("app:chat:7"));
+    assert_eq!(pin_name("app:chat:7"), "chat");
+    assert_eq!(
+        rows.iter().map(|row| tray_status(&st, row)).collect::<Vec<_>>(),
+        [Some("Pinned icon not reported"), None, Some("Blank icon"), Some("Hidden"), Some("Hidden by app"), Some("Blank icon")]
+    );
+    st.tray.push(icon("app:chat:7", false, Some(255)));
+    assert!(!every_tray(&st).iter().any(|r| matches!(r, TrayRow::Missing(_))));
 }
 pub fn tray_size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = super::bar::other_tray(st, ctx).len().max(1);
@@ -216,9 +270,12 @@ fn drives_height(st: &State) -> f32 {
     drives(st).len() as f32 * 54.0
 }
 /// The icons in the background, and the last row.
-fn foot_height(st: &State) -> f32 {
-    match tray(st).len().div_ceil(TRAY_COLS) {
-        0 => 36.0,
+fn tray_cols(width: f32) -> usize {
+    ((width / 40.).floor() as usize).clamp(1, TRAY_COLS)
+}
+fn foot_height(st: &State, width: f32) -> f32 {
+    match tray(st).len().div_ceil(tray_cols(width)) {
+        0 if st.cfg.bar.tray_arrow || !st.cfg.general.replace_taskbar => 36.0,
         rows => 28.0 + rows as f32 * 42.0 + 8.0 + 36.0,
     }
 }
@@ -227,8 +284,9 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_height(st) + drives_height(st) + foot_height(st)
+            PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_height(st) + drives_height(st) + foot_height(st, (ctx.w - 16.).min(W) - 2. * PAD)
         }
+        Quick::Keys => PAD * 2.0 + 48.0 + crate::keypad::HEIGHT,
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -238,16 +296,24 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
         }
     };
-    (W, h.min(ctx.h - 24.0))
+    (W.min((ctx.w - 16.0).max(1.0)), h.min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
+        Quick::Keys => {
+            let mut a = a;
+            head(ui, &mut a, tr("Shortcuts"), None);
+            ui.out.body = Some((a, crate::keypad::HEIGHT));
+        }
         Quick::Tray => {
             let mut a = a;
-            head(ui, &mut a, tr("Show on the bar"), None);
+            let mut header = a.cut_top(48.0);
+            let refresh = header.cut_right(36.0).cut_top(36.0);
+            head(ui, &mut header, tr("Show on the bar"), None);
+            ui.icon_button(refresh, g::REFRESH, tr("Refresh"), Act::RefreshTray);
             let n = every_tray(ui.st).len();
             if n == 0 {
                 ui.center(tr("No tray icons"), a, 13.0, 400, ui.c.dim);
@@ -458,6 +524,7 @@ fn level(ui: &mut Ui, r: Rect, v: f32, text: &str) {
 }
 
 fn main(ui: &mut Ui, mut a: Rect) {
+    let mut foot = a.cut_bottom(36.);
     let (st, c) = (ui.st, ui.c);
     let all = tiles(st, true);
     let mut area = a.cut_top(tiles_height(all.len(), WIDE));
@@ -489,7 +556,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
 
     // Use the tile area so the volume control and the tray stay under the pointer.
     let all = small_height(st);
-    let mut area = a.cut_top(all.min((a.h - drives_height(st) - foot_height(st)).max(SMALL.1)));
+    let mut area = a.cut_top(all.min((a.h - drives_height(st) - foot_height(st, a.w) + 36.0).max(SMALL.1)));
     if st.mixer {
         ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         area.cut_bottom(12.0);
@@ -506,19 +573,23 @@ fn main(ui: &mut Ui, mut a: Rect) {
         a.cut_top(8.0);
     }
     let icons = tray(st);
-    if !icons.is_empty() {
+    if !icons.is_empty() || (!st.cfg.bar.tray_arrow && st.cfg.general.replace_taskbar) {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
-        let width = ui.p.measure(label, 13.0, 600) + 40.0;
+        let label = tr("Tray icons");
+        let width = (ui.p.measure(label, 13.0, 600) + 40.0).min(heading.w * 0.5);
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        tray_rows(ui, &mut a, &icons, TRAY_COLS);
+        ui.icon_button(heading.cut_right(34.0), g::REFRESH, tr("Refresh"), Act::RefreshTray);
+        ui.text(&format!("{} · {}", tr("In the background"), icons.len()), heading, 12.5, 600, c.dim);
+        let cols = tray_cols(a.w);
+        let visible = icons.len().min(cols * ((a.h / 42.) as usize));
+        tray_rows(ui, &mut a, &icons[..visible], cols);
         a.cut_top(8.0);
     }
-    let mut foot = a.cut_top(36.0);
+
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    ui.icon_button(foot.cut_right(36.0), g::KEYBOARD, tr("Shortcuts"), Act::Open(What::Quick(Quick::Keys)));
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, battery_color(b, &c, c.text));
         foot.cut_left(6.0);
@@ -646,6 +717,22 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::BLUETOOTH, if n.bluetooth.is_none() { tr("Not available") } else { tr("Bluetooth is off") }, "");
         return;
     }
+    if let Some(id) = &ui.st.bt_unpair {
+        // The confirmation never shares the original delete button's hit area, even on a narrow display.
+        let mut prompt = a.center(a.w, 174.0);
+        let buttons = prompt.cut_bottom(42.0).columns(2, 10.0);
+        ui.button(buttons[1], None, tr("Cancel"), Kind::Normal, Act::AskUnpair(None));
+        if let Some(d) = n.unpair_target(id) {
+            ui.p.icon(device_glyph(d.kind), prompt.cut_top(42.0), 28.0, ui.c.text);
+            ui.center(tr("Unpair this device?"), prompt.cut_top(36.0), 15.0, 600, ui.c.text);
+            let name = bluetooth_name(n, d);
+            ui.center(&name, prompt.cut_top(30.0), 14.0, 500, ui.c.dim);
+            ui.button(buttons[0], Some(g::DELETE), tr("Unpair"), Kind::Normal, Act::BluetoothDevice(id.clone(), BtAction::Unpair)).detail = name;
+        } else {
+            ui.center(tr("Not available"), prompt, 14.0, 500, ui.c.dim);
+        }
+        return;
+    }
     let foot = a.cut_bottom(36.0);
     if let Some((_, action)) = n.bt_busy.as_ref().filter(|(id, _)| !n.devices.iter().any(|d| d.id == *id)) {
         ui.center(bluetooth_progress(*action), foot, 13.0, 500, ui.c.dim);
@@ -670,6 +757,7 @@ fn bluetooth_progress(action: BtAction) -> &'static str {
         BtAction::Pair => tr("Pairing…"),
         BtAction::Connect => tr("Connecting…"),
         BtAction::Disconnect => tr("Disconnecting…"),
+        BtAction::Unpair => tr("Unpairing…"),
     }
 }
 
@@ -685,6 +773,7 @@ fn bluetooth_action(n: &Net, d: &Bluetooth) -> (&'static str, Act) {
         BtAction::Pair => tr("Pair"),
         BtAction::Connect => tr("Connect"),
         BtAction::Disconnect => tr("Disconnect"),
+        BtAction::Unpair => tr("Unpair"),
     };
     let act = if d.audio && d.paired { Act::Device(d.container, !d.connected) } else { Act::BluetoothDevice(d.id.clone(), action) };
     (label, act)
@@ -717,19 +806,48 @@ fn bluetooth_actions_follow_the_device_identity_and_disable_while_busy() {
     assert!(bluetooth_height(&vec![make("a", true, false); 20]) > 440.0);
 }
 
+fn bluetooth_group<'a>(n: &'a Net, paired: bool, pins: &[String]) -> Vec<&'a Bluetooth> {
+    let mut group: Vec<_> = n.devices.iter().filter(|d| d.paired == paired).collect();
+    if paired && !pins.is_empty() {
+        group.sort_by_cached_key(|d| {
+            let key = d.pin_key();
+            pins.iter().position(|p| *p == key).unwrap_or(usize::MAX)
+        });
+    }
+    group
+}
+
 fn bluetooth_devices(ui: &mut Ui, mut area: Rect) {
     let (n, c) = (&ui.st.net, ui.c);
+    let pins = &ui.st.cfg.quick.bluetooth_pins;
     for paired in [true, false] {
-        let mut group = n.devices.iter().filter(|d| d.paired == paired).peekable();
-        if group.peek().is_none() {
+        let group = bluetooth_group(n, paired, pins);
+        if group.is_empty() {
             continue;
         }
         ui.text(if paired { tr("Paired") } else { tr("Nearby devices") }, area.cut_top(BT_HEADING).inset(4.0, 0.0), 12.5, 600, c.dim);
         for d in group {
-            let row = area.cut_top(BT_ROW).inset(0.0, 2.0);
-            let mut r = row.inset(10.0, 0.0);
+            let mut row = area.cut_top(BT_ROW).inset(0.0, 2.0);
             let (label, action) = bluetooth_action(n, d);
             let name = bluetooth_name(n, d);
+            if paired && !d.id.is_empty() {
+                let remove = row.cut_right(40.0);
+                let pin = row.cut_right(40.0);
+                let key = d.pin_key();
+                let pinned = pins.contains(&key);
+                let hint = if pinned { tr("Unpin from top") } else { tr("Pin to top") };
+                if pinned {
+                    ui.p.circle(pin.cx(), pin.cy(), 16.0, c.accent.alpha(0.18));
+                }
+                ui.p.icon(g::PIN, pin, 15.0, if pinned { c.accent } else { c.dim });
+                let spot = ui.spot(pin, hint, 12.0, Act::Set(Rc::new(move |c| c.quick.toggle_bluetooth_pin(&key))));
+                spot.tip = Some(hint.into());
+                spot.detail = name.clone();
+                if n.unpair_target(&d.id).is_some() {
+                    ui.icon_button(remove, g::DELETE, tr("Unpair"), Act::AskUnpair(Some(d.id.clone()))).detail = name.clone();
+                }
+            }
+            let mut r = row.inset(6.0, 0.0);
             let failed = n.bt_error.as_ref() == Some(&d.id) || n.asked(d).is_some_and(|a| a.failed);
             let status = if n.bt_wake.as_ref() == Some(&d.id) && !d.connected {
                 tr("Wake the device to connect").to_string()
@@ -751,12 +869,14 @@ fn bluetooth_devices(ui: &mut Ui, mut area: Rect) {
                 spot.detail = status.clone();
                 spot.tip = Some(name.clone());
             }
-            let icon = r.cut_left(30.0).center(30.0, 30.0);
-            ui.p.circle(icon.cx(), icon.cy(), 15.0, if d.connected { c.accent } else { c.track });
-            ui.p.icon(device_glyph(d.kind), icon, 15.0, if d.connected { c.on_accent } else { c.text });
-            r.cut_left(10.0);
+            if r.w >= 234.0 {
+                let icon = r.cut_left(30.0).center(30.0, 30.0);
+                ui.p.circle(icon.cx(), icon.cy(), 15.0, if d.connected { c.accent } else { c.track });
+                ui.p.icon(device_glyph(d.kind), icon, 15.0, if d.connected { c.on_accent } else { c.text });
+                r.cut_left(10.0);
+            }
             if !label.is_empty() {
-                let width = (ui.p.measure(label, 12.0, 600) + 24.0).clamp(68.0, 155.0);
+                let width = (ui.p.measure(label, 12.0, 600) + 20.0).clamp(60.0, 155.0).min(r.w * 0.55);
                 let pill = r.cut_right(width).center(width, 28.0);
                 if !busy {
                     ui.p.fill(pill, 12.0, if d.connected { c.track } else { c.accent.alpha(0.18) });
@@ -833,28 +953,48 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let mut a = ui.p.area();
     match q {
         Quick::Tray => {
-            for i in every_tray(st) {
+            for item in every_tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
-                let key = st.tray[i].pin_key.clone();
-                let label = tray_label(st, i);
-                let on = st.cfg.bar.tray_pins.contains(&key);
-                let hidden = st.cfg.bar.tray_hidden.contains(&key);
                 ui.plate(r, 13.0, c.card);
                 let mut row = r.inset(12.0, 0.0);
-                if hidden {
-                    let label = tr("Show again");
-                    let w = ui.p.measure(label, 13.0, 600) + 24.0;
-                    ui.button(row.cut_right(w).center(w, 28.0), None, label, Kind::Normal, toggle_hidden(key));
-                    row.cut_right(8.0);
-                } else {
-                    ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key.clone()));
-                    row.cut_right(50.0);
-                    ui.icon_button(row.cut_right(28.0).center(28.0, 28.0), g::HIDE, tr("Hide this icon"), toggle_hidden(key)).tip = Some(tr("Hide this icon").into());
-                    row.cut_right(6.0);
-                }
-                ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
+                let status = tray_status(st, &item).map(tr);
+                let icon = row.cut_left(22.0).center(16.0, 16.0);
                 row.cut_left(10.0);
-                ui.text(&label, row, 13.0, 500, if hidden { c.dim } else { c.text });
+                let label = match item {
+                    TrayRow::Missing(key) => {
+                        ui.p.icon(g::PIN, icon, 15.0, c.warn);
+                        pin_name(key).to_string()
+                    }
+                    TrayRow::Received(i) => {
+                        let t = &st.tray[i];
+                        let key = t.pin_key.clone();
+                        let label = if t.tip.trim().is_empty() && !key.is_empty() { pin_name(&key).to_string() } else { tray_label(st, i) };
+                        if t.hidden {
+                            ui.p.icon(g::HIDE, icon, 15.0, c.dim);
+                        } else if t.blank() {
+                            ui.p.icon(g::INFO, icon, 15.0, c.warn);
+                        } else {
+                            ui.picture(&IconRef::File(format!("tray:{i}")), icon);
+                        }
+                        if st.cfg.bar.tray_hidden.contains(&key) {
+                            let show = tr("Show again");
+                            let w = (ui.p.measure(show, 13.0, 600) + 24.0).min(row.w * 0.5);
+                            ui.button(row.cut_right(w).center(w, 28.0), None, show, Kind::Normal, toggle_hidden(key));
+                            row.cut_right(8.0);
+                        } else if t.available() {
+                            let on = st.cfg.bar.tray_pins.contains(&key);
+                            ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key.clone()));
+                            row.cut_right(50.0);
+                            ui.icon_button(row.cut_right(28.0).center(28.0, 28.0), g::HIDE, tr("Hide this icon"), toggle_hidden(key));
+                            row.cut_right(6.0);
+                        }
+                        label
+                    }
+                };
+                if let Some(status) = status {
+                    ui.text(status, row.cut_bottom(20.0), 11.5, 400, c.dim);
+                }
+                ui.text(&label, row, 13.0, 500, c.text);
             }
         }
         Quick::Wifi => {
@@ -942,6 +1082,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 choice(ui, a.cut_top(42.0).inset(0.0, 2.0), &p.name, p.active, Act::Plan(p.id));
             }
         }
+        Quick::Keys => crate::keypad::draw(ui, a),
         Quick::Main if st.mixer => sessions(ui, a),
         Quick::Main => small_tiles(ui, a),
     }
@@ -1035,6 +1176,42 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unpair_requires_a_separate_confirmation_for_the_same_paired_endpoint() {
+        use crate::ui::tests::{screen, state, Easel};
+        let mut st = state();
+        let ctx = screen(720.0);
+        let easel = Easel::new();
+        st.net.bluetooth = Some(true);
+        st.net.devices = vec![Bluetooth { id: "a".into(), name: "Mouse".into(), paired: true, ..Default::default() }, Bluetooth { id: "b".into(), name: "Mouse".into(), ..Default::default() }];
+        let list = easel.draw(&st, ctx, (276.0, bluetooth_height(&st.net.devices)), |ui| body(ui, Quick::Bluetooth));
+        let unpair = |s: &Spot| matches!(s.act, Act::BluetoothDevice(_, BtAction::Unpair));
+        assert!(!list.spots.iter().any(unpair));
+        assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::AskUnpair(Some(_)))).count(), 1);
+        assert!(list.spots.iter().any(|s| matches!(&s.act, Act::AskUnpair(Some(id)) if id == "a")));
+        st.bt_unpair = Some("a".into());
+        let ask = |st: &State| easel.draw(st, ctx, (308.0, 440.0), |ui| draw(ui, Quick::Bluetooth));
+        let prompt = ask(&st);
+        assert!(prompt.body.is_none());
+        assert!(prompt.spots.iter().any(|s| matches!(&s.act, Act::BluetoothDevice(id, BtAction::Unpair) if id == "a")));
+        assert!(prompt.spots.iter().any(|s| matches!(s.act, Act::AskUnpair(None))));
+        st.net.devices.remove(0);
+        assert!(!ask(&st).spots.iter().any(unpair));
+    }
+    #[test]
+    fn pinning_distinguishes_namesakes_and_survives_an_endpoint_change() {
+        let device = |id: &str, container| Bluetooth { id: id.into(), container, paired: true, name: "Speaker".into(), ..Default::default() };
+        let mut n = Net { devices: vec![device("a", 1), device("b", 2), device("c", 3)], ..Default::default() };
+        let mut q = smooth_core::config::QuickCfg::default();
+        q.toggle_bluetooth_pin(&n.devices[1].pin_key());
+        n.devices[1].id = "b-le".into();
+        let order = |pins: &[String]| bluetooth_group(&n, true, pins).iter().map(|d| d.container).collect::<Vec<_>>();
+        assert_eq!(order(&q.bluetooth_pins), [2, 1, 3]);
+        q.toggle_bluetooth_pin(&n.devices[2].pin_key());
+        assert_eq!(order(&q.bluetooth_pins), [3, 2, 1]);
+        q.toggle_bluetooth_pin(&n.devices[1].pin_key());
+        assert_eq!(order(&q.bluetooth_pins), [3, 1, 2]);
+    }
     #[test]
     fn every_paired_device_answers_a_click() {
         let mut n = Net::default();

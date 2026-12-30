@@ -968,3 +968,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = กิจกรรมและขีดจำกัดของ AI
 Session and weekly limits, reset times and Codex activity = ขีดจำกัดเซสชันและรายสัปดาห์ เวลารีเซ็ต และกิจกรรมของ Codex
 Sign in with agy = ลงชื่อเข้าใช้ด้วย agy
+Pin to top = ปักหมุดไว้ด้านบน
+Unpin from top = เลิกปักหมุดด้านบน
+Unpair = เลิกจับคู่
+Unpair this device? = เลิกจับคู่อุปกรณ์นี้หรือไม่
+Unpairing… = กำลังเลิกจับคู่…
+Blank icon = ไอคอนว่างเปล่า
+Hidden by app = แอปซ่อนไว้
+Pinned icon not reported = ยังไม่ได้รับไอคอนที่ปักหมุด
+Refresh requested = ส่งคำขอรีเฟรชแล้ว
+Touch keyboard = แป้นพิมพ์สัมผัส

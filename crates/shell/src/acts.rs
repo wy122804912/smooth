@@ -565,6 +565,7 @@ impl App {
                 self.dirty |= topic::POWER;
             }
             Act::Bluetooth(on) => {
+                self.st.bt_unpair = None;
                 self.st.net.bluetooth = Some(on);
                 self.switch(net::Cmd::BluetoothPower(on));
                 if on && self.panel() == Some(&What::Quick(Quick::Bluetooth)) {
@@ -576,6 +577,19 @@ impl App {
                 let n = &self.st.net;
                 if n.bluetooth == Some(true) && !n.bt_scanning && n.bt_busy.is_none() {
                     let _ = self.to.net.send(net::Cmd::Discover);
+                }
+            }
+            Act::AskUnpair(id) => {
+                self.st.bt_unpair = id.filter(|id| self.st.net.unpair_target(id).is_some());
+                self.dirty |= topic::NET;
+            }
+            Act::BluetoothDevice(id, net::BtAction::Unpair) => {
+                if self.panel() == Some(&What::Quick(Quick::Bluetooth)) && self.st.bt_unpair.as_ref() == Some(&id) {
+                    self.st.bt_unpair = None;
+                    if self.st.net.unpair_target(&id).is_some() {
+                        let _ = self.to.net.send(net::Cmd::BluetoothDevice(id, net::BtAction::Unpair));
+                    }
+                    self.dirty |= topic::NET;
                 }
             }
             Act::BluetoothDevice(id, action) => {
@@ -661,6 +675,10 @@ impl App {
                 self.dirty |= topic::POWER;
             }
 
+            Act::RefreshTray => {
+                let message = if tray::refresh() { tr("Refresh requested") } else { tr("Not available") };
+                self.say(tr("Tray icons"), message);
+            }
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
                 if !again {
@@ -795,6 +813,7 @@ impl App {
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
             }
+            Act::Shortcut(key) => self.shortcut_key(key),
             Act::ToggleInput => {
                 wins::toggle_input_method(self.st.last_fg);
                 self.after(Tick::Input, 80);

@@ -13,6 +13,14 @@
 
 屏幕空间不足时，Smooth 优先保留应用图标和“更多应用”入口，依次收起次要组件、精简状态区和灵动岛。空间恢复后自动展开。每块屏幕单独计算，不修改保存的布局。
 
+应用栏溢出时，当前应用和运行中的应用排在未启动的固定应用前面。触摸可沿应用栏翻页，逻辑长度不超过 1100 的任务栏也接受远程鼠标拖动翻页。解锁后按住 Shift 拖动仍可排序。切换前台应用时回到第一页。
+
+## 快捷面板
+
+底部键盘按钮打开快捷键面板。可先选 Ctrl、Alt 或 Shift，再点目标键。组合键只发送一次，若焦点未回到原窗口则取消发送。触摸键盘不可用时尝试启动 Windows 屏幕键盘。
+
+托盘刷新间隔为 3 秒。图标管理页区分用户隐藏、应用隐藏、空白图标和未返回的固定项。没有注册过且未固定的图标无法从现有列表判定。蓝牙置顶保存在 `quick.bluetooth_pins`，取消配对须在同一设备上再次确认。
+
 ## 构建与验证
 
 升级时运行 `cargo test --workspace --locked` 和 `cargo build --release --locked`，并用 `smooth.exe --try` 手动检查输入状态、多屏任务栏和中文搜索。
@@ -23,7 +31,9 @@
 
 ## AI 胶囊
 
-`ai.pill` 默认关闭。额度复用 Plan、Seat 和原版面板。Codex 任务监听还要求 `ai.codex` 开启，复用原版会话目录发现逻辑，最多检查最近 5 份文件，单文件每次读取末尾最多 256 KiB，跟踪完整行偏移。只根据 event_msg 下的 task_started、task_complete 和 turn_aborted 更新状态。T3 的授权和回答事件沿用原有本地读取机制。
+`ai.pill` 默认关闭。额度复用 Plan、Seat 和原版面板。Codex 任务监听还要求 `ai.codex` 开启，复用原版会话目录发现逻辑，最多检查最近 12 份文件，单文件每次读取末尾最多 256 KiB，跟踪完整行偏移。只根据 event_msg 下的 task_started、task_complete 和 turn_aborted 更新状态。T3 的授权和回答事件沿用原有本地读取机制。
+
+任务列表优先显示等待操作的任务。Codex 任务按匿名编号显示，点击可切回应用，不能精确定位会话。额度恢复提醒沿用 `ai.warn`，复用已有额度读数和重置时间。
 
 离屏预览使用 `smooth.exe --render pill-limits limits.png zh-cn`，另支持 pill-codex、pill-approval、settings-general 和 settings-ai。
 

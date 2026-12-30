@@ -51,6 +51,8 @@ pub enum Grab {
     Scroll(Slot, f32),
     /// An app being moved along the bar, by its picture.
     App(String, isize),
+    /// A swipe consumed the click.
+    Paged,
     /// A tile of Start, and its picture once it moves.
     Start {
         win: isize,
@@ -223,10 +225,29 @@ impl App {
                     self.drag_pin(n, x, y);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, drag, button, shift, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
+                }
+                // On narrow remote desktops a finger often arrives as a mouse drag.
+                // Shift-drag is still available for rearranging pins.
+                if *slot == Slot::Bar(Island::Apps) && !*shift && self.is_island(n, *slot) {
+                    let ctx = self.screens[n].ctx;
+                    let width = along((ctx.w, ctx.h));
+                    if ctx.apps > 0 && (self.finger.is_some() || width <= 1100.0 || drag.is_none()) && self.st.tasks_on(ctx.monitor).len() > ctx.apps {
+                        let (dx, dy) = self.screens[n].edge.turn((x - px, y - py));
+                        if dx.abs() >= 28.0 && dx.abs() > dy.abs() {
+                            let place = *place;
+                            self.hide_tip();
+                            self.feel(n, Slot::Bar(Island::Apps), place, None);
+                            self.grab = Grab::Paged;
+                            let forward = (dx < 0.0) != crate::layout::mirrored(&self.st);
+                            self.st.turn_apps(ctx.monitor, ctx.apps, forward);
+                            self.dirty |= topic::APPS;
+                        }
+                        return;
+                    }
                 }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG && !self.st.cfg.bar.locked => {
@@ -289,7 +310,7 @@ impl App {
                 }
             }
             Grab::Island(i, grip) => self.drag_island(n, *i, at - grip),
-            Grab::Window | Grab::Beside => {}
+            Grab::Window | Grab::Beside | Grab::Paged => {}
             Grab::Tray => self.drag_tray(),
             Grab::Sheet(from, was) => {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
@@ -799,7 +820,10 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(
+            self.grab,
+            Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { slot: Slot::Bar(Island::Apps), button: Button::Left, .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }
+        ) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -915,7 +939,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
-            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
+            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside | Grab::Paged => {}
         }
     }
 

@@ -287,7 +287,7 @@ pub struct App {
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
-    used_up: HashMap<(String, String, i64), f32>,
+    used_up: HashMap<(String, String, i64), (f32, i64)>,
     /// Discard late replies after switching apps or reopening the same menu.
     recent_request: u64,
     agy_generation: u64,
@@ -921,6 +921,8 @@ impl App {
                 self.look_at_keyboard();
                 self.screen_time();
                 self.expire_clips();
+                // A reset need not coincide with the next CLI reading. No polling here.
+                self.limits();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Clock => {
@@ -936,6 +938,9 @@ impl App {
                 }
                 if self.ai_elapsed() {
                     self.dirty |= topic::PILL;
+                    if self.panel() == Some(&What::Widget(Island::Ai)) {
+                        self.dirty |= topic::LIMITS;
+                    }
                 }
                 let song = self.progress() || self.music_card();
                 self.dirty |= topic::TIMER | if song { topic::MEDIA } else { 0 };
@@ -1558,6 +1563,7 @@ impl App {
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
+            self.st.first_apps();
             self.st.attention.remove(&h);
             if let Some(id) = self.st.owner.get(&h) {
                 self.st.blinking.remove(id);
@@ -1961,10 +1967,11 @@ impl App {
             }
             Msg::Codex(activity) => {
                 if st.cfg.ai.pill && st.cfg.ai.codex {
-                    let finished = activity.completed() && st.codex_started.is_some();
-                    if st.codex_started != activity.started() {
-                        st.codex_started = activity.started();
-                        self.dirty |= topic::PILL;
+                    let finished = activity.completed() && !st.codex_tasks.is_empty();
+                    let running = activity.running();
+                    if st.codex_tasks != running {
+                        st.codex_tasks = running;
+                        self.dirty |= topic::PILL | topic::LIMITS;
                     }
                     self.codex_activity = Some(activity);
                     self.after(Tick::Codex, 4000);
@@ -2265,7 +2272,10 @@ impl App {
     }
     /// Whether somebody can see in the pill how far the song is.
     fn ai_elapsed(&self) -> bool {
-        self.visible && self.st.cfg.ai.pill && self.screens.iter().any(|s| s.side.shows(Island::Pill) && matches!(self.st.pill(s.m.id), Pill::Codex | Pill::Agents))
+        self.visible
+            && self.st.cfg.ai.pill
+            && !self.st.codex_tasks.is_empty()
+            && (self.panel() == Some(&What::Widget(Island::Ai)) || self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.pill(s.m.id) == Pill::Codex))
     }
     fn progress(&self) -> bool {
         self.st.cfg.pill.progress && self.sees_music()
@@ -2852,6 +2862,7 @@ impl App {
     fn prepare(&mut self, w: &What) {
         self.watch(Some(w));
         self.st.mixer = false;
+        self.st.modifiers = 0;
         if self.st.reads.is_none() && matches!(w, What::Clips | What::Shot | What::Home) {
             jobs::reads(&self.link);
         }
@@ -3002,6 +3013,7 @@ impl App {
         self.before = 0;
     }
     pub fn forget_password(&mut self) {
+        self.st.bt_unpair = None;
         (self.st.wifi_ask, self.st.wifi_open, self.st.wifi_forget) = (None, None, None);
         self.st.wifi_show = false;
         self.st.drafts.remove(&Field::WifiPassword);
@@ -3388,13 +3400,24 @@ impl App {
         for (p, seat) in self.st.accounts.iter().zip(seats) {
             for w in &p.windows {
                 let is = w.current(now);
-                let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), is.used);
-                if let Some(t) = was.and_then(|was| usage::turn(was, is.used)).filter(|_| seat != Showing::Hidden) {
+                let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), (is.used, is.resets_at));
+                if let Some(t) = was.and_then(|was| is.change(was, now)).filter(|_| seat != Showing::Hidden) {
                     news.push((p.name.clone(), t, is));
                 }
             }
         }
         if self.st.cfg.ai.warn && !self.quiet() {
+            // A single toast holds several limits that roll over at the same time.
+            if news.len() > 1 {
+                let details: Vec<_> = news
+                    .iter()
+                    .map(|(name, t, w)| {
+                        let change = if *t == Turn::Fresh { tr("limit is back") } else { tr("limit nearly used up") };
+                        format!("{name} · {} · {change}", views::widgets::window_name(w))
+                    })
+                    .collect();
+                return self.say(tr("AI limits"), &details.join(comma()));
+            }
             for (name, t, w) in news {
                 let what = views::widgets::window_name(&w);
                 let limit = |used| views::bar::limit(&self.st.cfg.ai, used);
@@ -3403,7 +3426,7 @@ impl App {
                         self.say(&pair(name, tr("limit nearly used up")), &pair(&what, limit(w.used) + comma() + &tr("resets in {}").replace("{}", &smooth_core::i18n::span(w.resets_at - now))))
                     }
                     Turn::NearlyOut => self.say(&pair(name, tr("limit nearly used up")), &pair(&what, limit(w.used))),
-                    Turn::Fresh => self.say(&pair(name, tr("limit is back")), &what),
+                    Turn::Fresh => self.say(&pair(name, tr("limit is back")), &pair(&what, limit(w.used))),
                 }
             }
         }
@@ -3441,7 +3464,7 @@ impl App {
         if was == now {
             return;
         }
-        self.dirty |= topic::APPS | topic::PILL;
+        self.dirty |= topic::APPS | topic::PILL | topic::LIMITS;
         // What was there at the first look is no news.
         if !known {
             return;
@@ -3724,7 +3747,7 @@ impl App {
             self.after(Tick::Agents, 0);
         }
         if (was.ai.pill, was.ai.codex) != (now.ai.pill, now.ai.codex) {
-            self.st.codex_started = None;
+            self.st.codex_tasks.clear();
             if self.codex_activity.is_some() {
                 self.codex_activity = Some(Default::default());
             }

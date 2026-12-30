@@ -966,3 +966,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Aktivitas dan batas AI
 Session and weekly limits, reset times and Codex activity = Batas sesi dan mingguan, waktu pengaturan ulang, dan aktivitas Codex
 Sign in with agy = Masuk dengan agy
+Pin to top = Sematkan di atas
+Unpin from top = Lepas sematan dari atas
+Unpair = Hapus pasangan
+Unpair this device? = Hapus pasangan perangkat ini?
+Unpairing… = Menghapus pasangan…
+Blank icon = Ikon kosong
+Hidden by app = Disembunyikan oleh aplikasi
+Pinned icon not reported = Ikon yang disematkan belum diterima
+Refresh requested = Penyegaran diminta
+Touch keyboard = Keyboard sentuh

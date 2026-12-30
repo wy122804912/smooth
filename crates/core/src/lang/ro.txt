@@ -965,3 +965,13 @@ Smooth pauses file search and clipboard history and releases Win+S, Win+V and Al
 AI activity and limits = Activitatea și limitele IA
 Session and weekly limits, reset times and Codex activity = Limite de sesiune și săptămânale, ore de resetare și activitatea Codex
 Sign in with agy = Conectare cu agy
+Pin to top = Fixează sus
+Unpin from top = Anulează fixarea
+Unpair = Anulează asocierea
+Unpair this device? = Anulezi asocierea acestui dispozitiv?
+Unpairing… = Se anulează asocierea…
+Blank icon = Pictogramă goală
+Hidden by app = Ascunsă de aplicație
+Pinned icon not reported = Pictograma fixată nu a fost primită
+Refresh requested = S-a solicitat reîmprospătarea
+Touch keyboard = Tastatură tactilă
