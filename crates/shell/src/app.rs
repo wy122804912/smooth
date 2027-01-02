@@ -164,6 +164,7 @@ pub enum Tick {
     Github,
     Limits,
     Agy,
+    AgyTasks,
     Codex,
     Agents,
     /// Has somebody else changed the settings file?
@@ -334,8 +335,9 @@ pub struct App {
     /// Discard late replies after switching apps or reopening the same menu.
     recent_request: u64,
     agy_generation: u64,
-    /// Recent Codex activity for the pill.
+    /// Recent Codex and AGY activity for the pill.
     codex_activity: Option<jobs::CodexActivity>,
+    agy_activity: Option<jobs::AgyActivity>,
     /// The files with limits of one's own.
     sources: Vec<(String, Option<os::files::Watch>)>,
     agents: [AgentsOf; Maker::ALL.len()],
@@ -571,6 +573,7 @@ impl App {
             recent_request: 0,
             agy_generation: 0,
             codex_activity: Some(Default::default()),
+            agy_activity: Some(Default::default()),
             sources: vec![],
             agents: Default::default(),
             unanswered: None,
@@ -682,7 +685,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agy, Tick::Codex, Tick::Agents, Tick::Look, Tick::Input] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agy, Tick::AgyTasks, Tick::Codex, Tick::Agents, Tick::Look, Tick::Input] {
             a.at(t, now);
         }
         a.look_at_keyboard();
@@ -1009,6 +1012,9 @@ impl App {
                 self.look_at_keyboard();
                 self.screen_time();
                 self.expire_clips();
+                if self.st.ai_recent_done.prune(os::util::now()) {
+                    self.dirty |= topic::LIMITS;
+                }
                 // A reset need not coincide with the next CLI reading. No polling here.
                 self.limits();
                 let into = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
@@ -1248,6 +1254,13 @@ impl App {
                     self.st.agy_status = crate::agy::Status::Checking;
                     self.dirty |= topic::LIMITS;
                     crate::agy::refresh(&self.link, self.st.cfg.ai.agy, self.agy_generation);
+                }
+            }
+            Tick::AgyTasks => {
+                if self.st.cfg.ai.pill && self.st.cfg.ai.agy != Agy::Off {
+                    if let Some(activity) = self.agy_activity.take() {
+                        jobs::agy_activity(&self.link, self.st.cfg.ai.agy, activity);
+                    }
                 }
             }
             Tick::Codex => {
@@ -2154,22 +2167,26 @@ impl App {
             }
             Msg::Codex(activity) => {
                 if st.cfg.ai.pill && st.cfg.ai.codex {
-                    let finished = activity.completed() && !st.codex_tasks.is_empty();
-                    let running = activity.running();
-                    if st.codex_tasks != running {
-                        st.codex_tasks = running;
-                        self.dirty |= topic::PILL | topic::LIMITS;
-                    }
+                    let tasks = activity.tasks();
+                    let finished = activity.finished();
+                    let waiting = activity.newly_waiting();
                     self.codex_activity = Some(activity);
+                    self.apply_ai_activity(false, tasks, finished, waiting);
                     self.after(Tick::Codex, 4000);
-                    if finished && !self.quiet() && self.st.cfg.alerts.in_pill && self.st.toast.as_ref().is_none_or(|t| t.until <= Instant::now()) {
-                        self.say("Codex", tr("Finished"));
-                        if let Some(t) = &mut self.st.toast {
-                            t.to = To::Codex;
-                        }
-                    }
                 } else {
                     self.codex_activity = Some(Default::default());
+                }
+            }
+            Msg::AgyTasks(activity) => {
+                if st.cfg.ai.pill && st.cfg.ai.agy != Agy::Off {
+                    let tasks = activity.tasks();
+                    let finished = activity.finished();
+                    let waiting = activity.newly_waiting();
+                    self.agy_activity = Some(activity);
+                    self.apply_ai_activity(true, tasks, finished, waiting);
+                    self.after(Tick::AgyTasks, 4000);
+                } else {
+                    self.agy_activity = Some(Default::default());
                 }
             }
             Msg::Agents(by, now, files) => {
@@ -2466,7 +2483,7 @@ impl App {
     fn ai_elapsed(&self) -> bool {
         self.visible
             && self.st.cfg.ai.pill
-            && !self.st.codex_tasks.is_empty()
+            && !self.st.tracked_ai_tasks().is_empty()
             && (self.panel() == Some(&What::Widget(Island::Ai)) || self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.pill(s.m.id) == Pill::Codex))
     }
     fn progress(&self) -> bool {
@@ -3670,6 +3687,59 @@ impl App {
             }
         }
     }
+    fn apply_ai_activity(
+        &mut self,
+        is_agy: bool,
+        tasks: Vec<smooth_core::ai_tasks::AiTask>,
+        finished: Vec<smooth_core::ai_tasks::AiTask>,
+        waiting: Vec<smooth_core::ai_tasks::AiTask>,
+    ) {
+        let now = os::util::now();
+        let target = if is_agy { &mut self.st.agy_tasks } else { &mut self.st.codex_tasks };
+        if *target != tasks {
+            *target = tasks;
+            self.dirty |= topic::PILL | topic::LIMITS;
+        }
+        let mut done_changed = self.st.ai_recent_done.prune(now);
+        let mut announce_done = None;
+        for d in finished {
+            if announce_done.is_none() {
+                announce_done = Some(d.clone());
+            }
+            self.st.ai_recent_done.push(d, now);
+            done_changed = true;
+        }
+        if done_changed {
+            self.dirty |= topic::LIMITS;
+        }
+        if !self.quiet() && self.st.cfg.alerts.in_pill {
+            if let Some(w) = waiting.first() {
+                let label = w.pill_label();
+                let body = if !w.title.is_empty() && !w.title.eq_ignore_ascii_case(&w.project) {
+                    format!("{} · {}", tr("Waiting for your answer"), w.title)
+                } else {
+                    tr("Waiting for your answer").into()
+                };
+                self.say(&label, &body);
+                if let Some(t) = &mut self.st.toast {
+                    t.to = To::AiTask(w.key.clone());
+                }
+            } else if let Some(d) = announce_done {
+                if self.st.toast.as_ref().is_none_or(|t| t.until <= Instant::now()) {
+                    let status = if d.phase == smooth_core::ai_tasks::TaskPhase::Aborted { tr("Paused") } else { tr("Finished") };
+                    let body = if !d.title.is_empty() && !d.title.eq_ignore_ascii_case(&d.project) {
+                        format!("{status} · {}", d.title)
+                    } else {
+                        status.into()
+                    };
+                    self.say(&d.pill_label(), &body);
+                    if let Some(t) = &mut self.st.toast {
+                        t.to = To::AiTask(d.key.clone());
+                    }
+                }
+            }
+        }
+    }
     /// Asks for the agents of a program when it has written something, or forgets them when nobody wants to know.
     fn look_at_agents(&mut self, by: Maker) {
         /// How often to look without a sign. A session of GitHub Copilot may be new, and one of any program may have died without a word.
@@ -3993,7 +4063,19 @@ impl App {
             if self.codex_activity.is_some() {
                 self.codex_activity = Some(Default::default());
             }
+            if !now.ai.pill {
+                self.st.ai_recent_done.clear();
+            }
             self.after(Tick::Codex, 0);
+        }
+        if (was.ai.pill, was.ai.agy) != (now.ai.pill, now.ai.agy) {
+            self.st.agy_tasks.clear();
+            if self.agy_activity.is_some() {
+                self.agy_activity = Some(Default::default());
+            }
+            if now.ai.pill && now.ai.agy != Agy::Off {
+                self.after(Tick::AgyTasks, 0);
+            }
         }
         if was.ai.agy != now.ai.agy {
             self.agy_generation += 1;

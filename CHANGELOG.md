@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.4
+
+### 个人增强版
+
+- AI 灵动岛接入 Google Antigravity (AGY) 实时任务态，支持显示运行中、等待回复与完成提醒，子会话等待状态自动冒泡到根会话。
+- Codex 任务监听与额度统计支持 Windows + WSL 双端，自动提取项目名并合并运行中 WSL 的 Codex 额度；严格遵守零唤醒原则，绝不主动启动未运行的 WSL。
+- AI 面板展示任务项目名、会话标题、Win/WSL 来源与耗时，并新增“已完成”卡片（保留最近 5 分钟内最多 5 条记录，点击跳窗并自动标为已读，支持一键清除）。
+- 点击 AGY/Codex 任务条目或灵动岛提醒时，按标题、项目名与应用进程智能匹配并切回目标窗口。
+
 ## 0.7.3
 
 ### 个人增强版

@@ -48,6 +48,7 @@ pub mod vpn;
 pub mod wallpaper;
 pub mod web;
 pub mod wins;
+pub mod wsl;
 mod zed_recent;
 
 use std::sync::Arc;

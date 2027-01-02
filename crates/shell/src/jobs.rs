@@ -1,8 +1,9 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use crate::ask::{self, Audience, Outcome, Who};
 use smooth_core::agents::{Agent, Maker};
+use smooth_core::ai_tasks::{self, AgyRow, AiTask, CodexEvent, CodexMeta, TaskEnv, TaskPhase, TaskSource};
 use smooth_core::color::Color;
-use smooth_core::config::{Ai, Config, Tool};
+use smooth_core::config::{Agy, Ai, Config, Tool};
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
@@ -124,6 +125,7 @@ pub enum Msg {
     /// The agents of a program, if they could be read, and the files that tell about them where they are not always the same.
     Agents(Maker, Option<Vec<Agent>>, Vec<PathBuf>),
     Codex(CodexActivity),
+    AgyTasks(AgyActivity),
     /// The desktop picture of every screen, the accent colour of the main one, and blurred pictures for the glass.
     Wallpaper(Vec<(isize, Pixels)>, Option<Color>, Vec<(isize, Pixels)>),
     /// The wallpaper may have changed.
@@ -665,6 +667,12 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
             all.extend(asked.filter(|_| cfg.ask_codex));
         }
     }
+    if cfg.codex {
+        if let Some(wsl_home) = os::wsl::codex_home_running() {
+            let wsl_since = age(&wsl_home.join("auth.json"));
+            all.extend(codex(wsl_home.join("sessions"), wsl_since));
+        }
+    }
     let files = os::agents::limits(cfg.t3);
     let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|t| usage::t3(t)).collect();
     // It reads all accounts together, so one that stayed behind was removed there.
@@ -808,14 +816,17 @@ fn recent_sessions(root: PathBuf) -> Vec<(i64, PathBuf)> {
     files
 }
 fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+    use std::collections::HashMap;
     use std::io::{Read, Seek, SeekFrom};
     let files = usage::codex_files(&root);
     // Nothing has to be read again while none of them has grown.
     type Seen = (Option<i64>, Vec<(PathBuf, u64)>);
-    static KEPT: Mutex<Option<(Seen, Option<Plan>)>> = Mutex::new(None);
+    type Cache = HashMap<PathBuf, (Seen, Option<Plan>)>;
+    static KEPT: Mutex<Option<Cache>> = Mutex::new(None);
     let seen = (since, files.iter().map(|(_, f)| (f.clone(), f.metadata().map_or(0, |m| m.len()))).collect());
     let mut kept = KEPT.lock().unwrap();
-    if let Some((_, plan)) = kept.as_ref().filter(|k| k.0 == seen) {
+    let map = kept.get_or_insert_with(HashMap::new);
+    if let Some((_, plan)) = map.get(&root).filter(|k| k.0 == seen) {
         return plan.clone();
     }
     let plan = usage::newest_codex(&files, since, |f| {
@@ -827,11 +838,11 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
         f.take(512 << 10).read_to_end(&mut b).ok()?;
         Some(b)
     });
-    *kept = Some((seen, plan.clone()));
+    map.insert(root, (seen, plan.clone()));
     plan
 }
 
-/// Only lifecycle events affect the pill. Never display prompts, commands or responses.
+/// Only session metadata and lifecycle events affect the pill. Never display prompts, commands or responses.
 #[derive(Default)]
 pub struct CodexActivity {
     sessions: Vec<Session>,
@@ -840,81 +851,320 @@ pub struct CodexActivity {
 
 struct Session {
     id: u64,
+    env: TaskEnv,
     path: PathBuf,
+    meta: CodexMeta,
     len: u64,
-    started: Option<Instant>,
-    completed: bool,
+    phase: Option<TaskPhase>,
+    started_at: Option<i64>,
+    updated_at: i64,
+    finished_now: Option<TaskPhase>,
+    waiting_now: bool,
+}
+
+impl Session {
+    fn key(&self) -> String {
+        let env = self.env.label().to_ascii_lowercase();
+        if !self.meta.id.is_empty() {
+            format!("codex:{env}:{}", self.meta.id)
+        } else {
+            format!("codex:{env}:#{}", self.id)
+        }
+    }
+
+    fn to_task(&self, phase: TaskPhase) -> AiTask {
+        let title = if self.meta.project.is_empty() {
+            format!("Codex #{}", self.id)
+        } else {
+            String::new()
+        };
+        AiTask {
+            key: self.key(),
+            source: TaskSource::Codex,
+            env: self.env,
+            project: self.meta.project.clone(),
+            title,
+            origin: self.meta.origin.clone(),
+            phase,
+            started_at: self.started_at.unwrap_or(self.updated_at),
+            updated_at: self.updated_at,
+        }
+    }
 }
 
 impl CodexActivity {
-    /// Only anonymous session numbers and observed start times leave the reader.
-    pub fn running(&self) -> Vec<(u64, Instant)> {
-        let mut tasks: Vec<_> = self.sessions.iter().filter_map(|s| Some((s.id, s.started?))).collect();
-        tasks.sort_by_key(|&(id, start)| (start, id));
-        tasks
+    pub fn tasks(&self) -> Vec<AiTask> {
+        let mut list: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|s| {
+                let phase = s.phase.filter(|p| p.is_active())?;
+                Some((!phase.waits(), s.started_at.unwrap_or(i64::MAX), s.id, s.to_task(phase)))
+            })
+            .collect();
+        list.sort_by_key(|(not_wait, start, id, _)| (*not_wait, *start, *id));
+        list.into_iter().map(|(_, _, _, t)| t).collect()
     }
 
-    pub fn completed(&self) -> bool {
-        self.sessions.iter().any(|s| s.completed)
+    pub fn finished(&self) -> Vec<AiTask> {
+        self.sessions
+            .iter()
+            .filter_map(|s| s.finished_now.map(|phase| s.to_task(phase)))
+            .collect()
     }
 
-    fn refresh(&mut self, files: Vec<(i64, PathBuf)>, now: i64) {
+    pub fn newly_waiting(&self) -> Vec<AiTask> {
+        self.sessions
+            .iter()
+            .filter(|s| s.waiting_now && s.phase == Some(TaskPhase::Waiting))
+            .map(|s| s.to_task(TaskPhase::Waiting))
+            .collect()
+    }
+
+    fn refresh(&mut self, files: Vec<(TaskEnv, i64, PathBuf)>, now: i64) {
         use std::io::{Read, Seek, SeekFrom};
         let old = std::mem::take(&mut self.sessions);
         self.sessions = files
             .into_iter()
-            .filter(|(stamp, _)| now - stamp < 900)
-            .filter_map(|(_, path)| {
+            .filter(|(_, stamp, _)| now - stamp < 900)
+            .filter_map(|(env, stamp, path)| {
                 let mut f = std::fs::File::open(&path).ok()?;
                 let len = f.metadata().ok()?.len();
-                let prev = old.iter().find(|s| s.path == path && s.len <= len);
+                let prev = old.iter().find(|s| s.path == path && s.env == env && s.len <= len);
+                let meta = match prev {
+                    Some(p) if !p.meta.project.is_empty() || !p.meta.id.is_empty() => p.meta.clone(),
+                    _ => read_codex_meta(&mut f).unwrap_or_default(),
+                };
                 let offset = prev.map_or(0, |s| s.len).max(len.saturating_sub(256 * 1024));
-                let mut session = Session { id: prev.map_or(0, |s| s.id), path, len: offset, started: prev.and_then(|s| s.started), completed: false };
+                let was_active = prev.is_some_and(|s| s.phase.is_some_and(TaskPhase::is_active));
+                let was_waiting = prev.is_some_and(|s| s.phase == Some(TaskPhase::Waiting));
+                let mut session = Session {
+                    id: prev.map_or(0, |s| s.id),
+                    env,
+                    path,
+                    meta,
+                    len: offset,
+                    phase: prev.and_then(|s| s.phase),
+                    started_at: prev.and_then(|s| s.started_at),
+                    updated_at: prev.map_or(stamp, |s| s.updated_at),
+                    finished_now: None,
+                    waiting_now: false,
+                };
                 if len > offset {
                     f.seek(SeekFrom::Start(offset)).ok()?;
                     let mut bytes = Vec::new();
                     f.take(len - offset).read_to_end(&mut bytes).ok()?;
                     for line in bytes.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")) {
                         session.len += line.len() as u64;
-                        if let Some(event) = lifecycle(line) {
-                            session.completed |= event == "task_complete" && prev.is_some_and(|s| s.started.is_some());
-                            session.started = (event == "task_started").then(Instant::now);
+                        if session.meta.project.is_empty() && session.meta.id.is_empty() {
+                            if let Some(m) = ai_tasks::parse_codex_meta(line) {
+                                session.meta = m;
+                            }
+                        }
+                        if let Some(event) = ai_tasks::parse_codex_event(line) {
+                            match event {
+                                CodexEvent::Started => {
+                                    if !session.phase.is_some_and(TaskPhase::is_active) {
+                                        session.started_at = Some(now);
+                                    }
+                                    session.phase = Some(TaskPhase::Working);
+                                    session.updated_at = now;
+                                    session.finished_now = None;
+                                }
+                                CodexEvent::Waiting => {
+                                    if session.started_at.is_none() {
+                                        session.started_at = Some(now);
+                                    }
+                                    session.phase = Some(TaskPhase::Waiting);
+                                    session.updated_at = now;
+                                    session.finished_now = None;
+                                }
+                                CodexEvent::Completed => {
+                                    if was_active || session.phase.is_some_and(TaskPhase::is_active) {
+                                        session.finished_now = Some(TaskPhase::Done);
+                                    }
+                                    session.phase = None;
+                                    session.updated_at = now;
+                                }
+                                CodexEvent::Aborted => {
+                                    if was_active || session.phase.is_some_and(TaskPhase::is_active) {
+                                        session.finished_now = Some(TaskPhase::Aborted);
+                                    }
+                                    session.phase = None;
+                                    session.updated_at = now;
+                                }
+                            }
                         }
                     }
                 }
-                if session.started.is_some() && session.id == 0 {
+                if (session.phase.is_some() || session.finished_now.is_some()) && session.id == 0 {
                     self.next_id += 1;
                     session.id = self.next_id;
                 }
+                session.waiting_now = !was_waiting && session.phase == Some(TaskPhase::Waiting);
                 Some(session)
             })
             .collect();
     }
 }
 
-fn lifecycle(line: &[u8]) -> Option<&'static str> {
-    let text = std::str::from_utf8(line).ok()?;
-    if !["task_started", "task_complete", "turn_aborted"].iter().any(|key| text.contains(key)) {
-        return None;
+fn read_codex_meta(f: &mut std::fs::File) -> Option<CodexMeta> {
+    use std::io::{Read, Seek, SeekFrom};
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = Vec::new();
+    f.take(32 * 1024).read_to_end(&mut buf).ok()?;
+    for line in buf.split_inclusive(|b| *b == b'\n').take(16) {
+        if let Some(meta) = ai_tasks::parse_codex_meta(line) {
+            return Some(meta);
+        }
     }
-    let event: serde_json::Value = serde_json::from_str(text).ok()?;
-    if event["type"] != "event_msg" {
-        return None;
-    }
-    match event["payload"]["type"].as_str()? {
-        "task_started" => Some("task_started"),
-        "task_complete" => Some("task_complete"),
-        "turn_aborted" => Some("turn_aborted"),
-        _ => None,
-    }
+    None
 }
 
 pub fn codex_activity(link: &Link, mut activity: CodexActivity) {
     let link = link.clone();
     thread("codex activity", move || {
-        let files = codex_home().map(|p| recent_sessions(p.join("sessions"))).unwrap_or_default();
+        let mut files = Vec::new();
+        if let Some(home) = codex_home() {
+            files.extend(recent_sessions(home.join("sessions")).into_iter().map(|(s, p)| (TaskEnv::Windows, s, p)));
+        }
+        if let Some(wsl_home) = os::wsl::codex_home_running() {
+            files.extend(recent_sessions(wsl_home.join("sessions")).into_iter().map(|(s, p)| (TaskEnv::Wsl, s, p)));
+        }
         activity.refresh(files, os::util::now());
         link.send(Msg::Codex(activity));
+    });
+}
+
+/// Read-only Antigravity conversation activity watcher (zero-wake for WSL).
+#[derive(Default)]
+pub struct AgyActivity {
+    source: Agy,
+    stamp: Option<(u64, std::time::SystemTime)>,
+    last_db_read: Option<Instant>,
+    rows: Vec<AgyRow>,
+    started: std::collections::HashMap<String, i64>,
+    prev_active: Vec<AiTask>,
+    active: Vec<AiTask>,
+    finished_now: Vec<AiTask>,
+    waiting_now: Vec<AiTask>,
+}
+
+impl AgyActivity {
+    pub fn tasks(&self) -> Vec<AiTask> {
+        self.active.clone()
+    }
+
+    pub fn finished(&self) -> Vec<AiTask> {
+        self.finished_now.clone()
+    }
+
+    pub fn newly_waiting(&self) -> Vec<AiTask> {
+        self.waiting_now.clone()
+    }
+
+    fn clear_results(&mut self) {
+        self.active.clear();
+        self.finished_now.clear();
+        self.waiting_now.clear();
+    }
+
+    fn apply_rows(&mut self, rows: Vec<AgyRow>, env: TaskEnv, now: i64) {
+        self.rows = rows;
+        let parsed = ai_tasks::parse_agy_rows(&self.rows, env, now);
+        let mut next_active = Vec::new();
+        for mut t in parsed {
+            if t.phase.is_active() {
+                let start = *self.started.entry(t.key.clone()).or_insert_with(|| t.started_at.min(now));
+                t.started_at = start;
+                next_active.push(t);
+            }
+        }
+        next_active.sort_by_key(|t| (!t.phase.waits(), t.started_at));
+
+        let mut finished = Vec::new();
+        for prev in &self.prev_active {
+            if !next_active.iter().any(|cur| cur.key == prev.key) {
+                let final_phase = self
+                    .rows
+                    .iter()
+                    .find(|r| format!("agy:{}:{}", env.label().to_ascii_lowercase(), r.id) == prev.key)
+                    .map(|r| if r.killed { TaskPhase::Aborted } else { TaskPhase::Done })
+                    .unwrap_or(TaskPhase::Done);
+                let mut done = prev.clone();
+                done.phase = final_phase;
+                done.updated_at = now;
+                finished.push(done);
+                self.started.remove(&prev.key);
+            }
+        }
+
+        let mut newly_waiting = Vec::new();
+        for cur in &next_active {
+            if cur.phase == TaskPhase::Waiting
+                && !self.prev_active.iter().any(|p| p.key == cur.key && p.phase == TaskPhase::Waiting)
+            {
+                newly_waiting.push(cur.clone());
+            }
+        }
+
+        self.prev_active = next_active.clone();
+        self.active = next_active;
+        self.finished_now = finished;
+        self.waiting_now = newly_waiting;
+    }
+
+    fn refresh(&mut self, source: Agy, now: i64) {
+        if self.source != source {
+            *self = Self { source, ..Default::default() };
+        }
+        if source == Agy::Off {
+            self.clear_results();
+            return;
+        }
+        let Some((_, root)) = os::wsl::agy_root(source) else {
+            self.stamp = None;
+            self.rows.clear();
+            self.prev_active.clear();
+            self.started.clear();
+            self.clear_results();
+            return;
+        };
+        let env = match source {
+            Agy::Wsl => TaskEnv::Wsl,
+            _ => TaskEnv::Windows,
+        };
+        let stamp = os::wsl::agy_stamp(&root);
+        let stale = self.last_db_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+        if stamp != self.stamp || stale {
+            if let Some(rows) = os::wsl::read_agy_rows(source) {
+                self.stamp = stamp;
+                self.last_db_read = Some(Instant::now());
+                self.apply_rows(rows, env, now);
+                return;
+            }
+        }
+        // DB unchanged: still refresh transcript waiting state cheaply for running sessions without spawning wsl.exe.
+        if self.rows.iter().any(|r| r.status == "CASCADE_RUN_STATUS_RUNNING") {
+            let mut rows = self.rows.clone();
+            for r in &mut rows {
+                if r.status == "CASCADE_RUN_STATUS_RUNNING" {
+                    r.waiting = os::wsl::agy_session_waits(&root, &r.id);
+                }
+            }
+            self.apply_rows(rows, env, now);
+        } else {
+            self.finished_now.clear();
+            self.waiting_now.clear();
+        }
+    }
+}
+
+pub fn agy_activity(link: &Link, source: Agy, mut activity: AgyActivity) {
+    let link = link.clone();
+    thread("agy activity", move || {
+        activity.refresh(source, os::util::now());
+        link.send(Msg::AgyTasks(activity));
     });
 }
 
@@ -1093,33 +1343,46 @@ mod activity_tests {
         let path = std::env::temp_dir().join(format!("smooth-activity-{}.jsonl", std::process::id()));
         let mut file = std::fs::File::create_new(&path).unwrap();
         let mut activity = CodexActivity::default();
-        let files = || vec![(100, path.clone())];
+        let files = || vec![(TaskEnv::Wsl, 100, path.clone())];
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":"sess-1","cwd":"/mnt/d/project/smooth","originator":"codex_cli_rs"}});
         let event = |name: &str| serde_json::json!({"type":"event_msg","payload":{"type":name}});
+        writeln!(file, "{meta}").unwrap();
         writeln!(file, "{}", event("task_complete")).unwrap();
         write!(file, "{}", event("task_started")).unwrap();
         activity.refresh(files(), 100);
-        assert!(!activity.completed() && activity.running().is_empty());
+        assert!(activity.finished().is_empty() && activity.tasks().is_empty());
         writeln!(file).unwrap();
         activity.refresh(files(), 101);
-        let start = activity.running();
+        let start = activity.tasks();
         assert_eq!(start.len(), 1);
+        assert_eq!(start[0].project, "smooth");
+        assert_eq!(start[0].env, TaskEnv::Wsl);
+        assert_eq!(start[0].key, "codex:wsl:sess-1");
         writeln!(file, "{}", event("token_count")).unwrap();
         activity.refresh(files(), 102);
-        assert_eq!(activity.running(), start);
-        writeln!(file, "{}", event("turn_aborted")).unwrap();
+        assert_eq!(activity.tasks(), start);
+        writeln!(file, "{}", event("exec_approval_request")).unwrap();
         activity.refresh(files(), 103);
-        assert!(!activity.completed() && activity.running().is_empty());
-        writeln!(file, "{}", event("task_started")).unwrap();
+        assert_eq!(activity.tasks()[0].phase, TaskPhase::Waiting);
+        assert_eq!(activity.newly_waiting().len(), 1);
+        writeln!(file, "{}", event("turn_aborted")).unwrap();
         activity.refresh(files(), 104);
-        writeln!(file, "{}", event("task_complete")).unwrap();
-        activity.refresh(files(), 105);
-        assert!(activity.completed() && activity.running().is_empty());
-        activity.refresh(files(), 106);
-        assert!(!activity.completed());
+        assert_eq!(activity.finished().len(), 1);
+        assert_eq!(activity.finished()[0].phase, TaskPhase::Aborted);
+        assert!(activity.tasks().is_empty());
         writeln!(file, "{}", event("task_started")).unwrap();
+        activity.refresh(files(), 105);
+        writeln!(file, "{}", event("task_complete")).unwrap();
+        activity.refresh(files(), 106);
+        assert_eq!(activity.finished().len(), 1);
+        assert_eq!(activity.finished()[0].phase, TaskPhase::Done);
+        assert!(activity.tasks().is_empty());
         activity.refresh(files(), 107);
+        assert!(activity.finished().is_empty());
+        writeln!(file, "{}", event("task_started")).unwrap();
+        activity.refresh(files(), 108);
         activity.refresh(files(), 1001);
-        assert!(activity.running().is_empty());
+        assert!(activity.tasks().is_empty());
         drop(file);
         std::fs::remove_file(path).unwrap();
     }
@@ -1133,15 +1396,43 @@ mod activity_tests {
         std::fs::write(&a, &start).unwrap();
         std::fs::write(&b, &start).unwrap();
         let mut activity = CodexActivity::default();
-        activity.refresh(vec![(100, a.clone()), (100, b.clone())], 100);
-        let both = activity.running();
+        activity.refresh(vec![(TaskEnv::Windows, 100, a.clone()), (TaskEnv::Wsl, 100, b.clone())], 100);
+        let both = activity.tasks();
         assert_eq!(both.len(), 2);
-        assert_ne!(both[0].0, both[1].0);
+        assert_ne!(both[0].key, both[1].key);
         std::fs::write(&a, start + &event("task_complete")).unwrap();
-        activity.refresh(vec![(100, b.clone()), (101, a.clone())], 101);
-        assert_eq!(activity.running(), [both[1]]);
-        assert!(activity.completed());
+        activity.refresh(vec![(TaskEnv::Wsl, 100, b.clone()), (TaskEnv::Windows, 101, a.clone())], 101);
+        assert_eq!(activity.tasks(), [both[1].clone()]);
+        assert_eq!(activity.finished().len(), 1);
         std::fs::remove_file(a).unwrap();
         std::fs::remove_file(b).unwrap();
+    }
+
+    #[test]
+    fn agy_activity_tracks_waiting_and_completion_transitions() {
+        let mut activity = AgyActivity::default();
+        let row = |status: &str, waiting: bool| AgyRow {
+            id: "conv-1".into(),
+            title: "规划访谈".into(),
+            workspace_uris: r#"["file:///mnt/d/project/smooth"]"#.into(),
+            status: status.into(),
+            parent_id: String::new(),
+            killed: false,
+            last_modified: "2027-01-02 03:40:01+00:00".into(),
+            waiting,
+        };
+        activity.apply_rows(vec![row("CASCADE_RUN_STATUS_RUNNING", false)], TaskEnv::Wsl, 1_798_861_205);
+        assert_eq!(activity.tasks().len(), 1);
+        assert_eq!(activity.tasks()[0].phase, TaskPhase::Working);
+        assert!(activity.newly_waiting().is_empty());
+
+        activity.apply_rows(vec![row("CASCADE_RUN_STATUS_RUNNING", true)], TaskEnv::Wsl, 1_798_861_210);
+        assert_eq!(activity.tasks()[0].phase, TaskPhase::Waiting);
+        assert_eq!(activity.newly_waiting().len(), 1);
+
+        activity.apply_rows(vec![row("CASCADE_RUN_STATUS_IDLE", false)], TaskEnv::Wsl, 1_798_861_220);
+        assert!(activity.tasks().is_empty());
+        assert_eq!(activity.finished().len(), 1);
+        assert_eq!(activity.finished()[0].phase, TaskPhase::Done);
     }
 }

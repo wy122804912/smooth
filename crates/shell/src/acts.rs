@@ -436,15 +436,37 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::Codex => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Codex) {
+            Act::AiTask(key) => {
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::AiTask(key.clone())) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(w) = self.st.wins.iter().find(|w| w.exe.rsplit('\\').next().is_some_and(|s| s.eq_ignore_ascii_case("Codex.exe"))) {
-                    self.act(Act::Window(w.hwnd), at);
+                let task = self.st.find_ai_task(&key).cloned();
+                if self.st.ai_recent_done.dismiss(&key) {
+                    self.dirty |= topic::LIMITS;
+                }
+                let target = task.as_ref().and_then(|t| {
+                    let candidates: Vec<_> = self
+                        .st
+                        .wins
+                        .iter()
+                        .map(|w| smooth_core::ai_tasks::WindowCandidate {
+                            hwnd: w.hwnd,
+                            exe_name: w.exe.rsplit('\\').next().unwrap_or(&w.exe),
+                            title: &w.title,
+                        })
+                        .collect();
+                    smooth_core::ai_tasks::match_window(t, &candidates)
+                });
+                if let Some(hwnd) = target {
+                    self.act(Act::Window(hwnd), at);
                 } else {
                     self.open(What::Widget(smooth_core::config::Island::Ai), Some(at.monitor), Some(at.from));
+                }
+            }
+            Act::AiDoneClear => {
+                if self.st.ai_recent_done.clear() {
+                    self.dirty |= topic::LIMITS;
                 }
             }
             Act::Agent(id) => {

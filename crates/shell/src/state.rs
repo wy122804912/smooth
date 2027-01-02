@@ -2,6 +2,7 @@
 use crate::ui::Badge;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Maker, Phase};
+use smooth_core::ai_tasks::{AiTask, RecentDone};
 use smooth_core::calendars::{self, Day};
 use smooth_core::color::{Color, Contrast, Palette};
 use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
@@ -329,7 +330,8 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
-    Codex,
+    AiTask(String),
+    AiDoneClear,
     NoteDismiss(u32),
     NotesDismiss(Vec<u32>),
     /// Show all notifications of a sender, or only the newest again.
@@ -493,7 +495,7 @@ pub enum To {
     Flash,
     /// A thread of T3 Code.
     Thread(String),
-    Codex,
+    AiTask(String),
     /// A file that was downloaded.
     File(String),
     Update,
@@ -719,7 +721,9 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
-    pub codex_tasks: Vec<(u64, Instant)>,
+    pub codex_tasks: Vec<AiTask>,
+    pub agy_tasks: Vec<AiTask>,
+    pub ai_recent_done: RecentDone,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -898,6 +902,8 @@ impl State {
             numbers: Default::default(),
             agents: None,
             codex_tasks: vec![],
+            agy_tasks: vec![],
+            ai_recent_done: RecentDone::default(),
             tasks: vec![],
             jumps: vec![],
             in_tray: false,
@@ -1443,6 +1449,8 @@ impl State {
             Pill::Toast
         } else if self.tells(monitor) && self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.cfg.ai.pill && self.tracked_ai_tasks().iter().any(|t| t.phase.waits()) {
+            Pill::Codex
         } else if self.cfg.ai.pill && self.busy_agents().iter().any(|a| a.phase.waits()) {
             Pill::Agents
         } else if self.music().is_some() && self.song_until.is_some_and(|t| t > now) {
@@ -1455,7 +1463,7 @@ impl State {
     pub fn pill_rest(&self) -> Pill {
         if self.timer.is_some() {
             Pill::Timer
-        } else if self.cfg.ai.pill && !self.codex_tasks.is_empty() {
+        } else if self.cfg.ai.pill && !self.tracked_ai_tasks().is_empty() {
             Pill::Codex
         } else if self.cfg.ai.pill && !self.busy_agents().is_empty() {
             Pill::Agents
@@ -1546,12 +1554,38 @@ impl State {
             Agents::All => a.phase.waits() || a.phase == Phase::Working,
         })
     }
+    /// Active AGY and Codex tasks, with waiting tasks ordered first.
+    pub fn tracked_ai_tasks(&self) -> Vec<&AiTask> {
+        if !self.cfg.ai.pill {
+            return vec![];
+        }
+        let mut all: Vec<&AiTask> = self.agy_tasks.iter().chain(self.codex_tasks.iter()).collect();
+        all.sort_by_key(|t| (!t.phase.waits(), t.started_at));
+        all
+    }
+    pub fn ai_waiting_count(&self) -> usize {
+        if !self.cfg.ai.pill {
+            return 0;
+        }
+        self.tracked_ai_tasks().iter().filter(|t| t.phase.waits()).count()
+            + self.active_agents().filter(|a| a.phase.waits()).count()
+    }
     pub fn ai_task_count(&self) -> usize {
         if self.cfg.ai.pill {
-            self.codex_tasks.len() + self.active_agents().count()
+            self.agy_tasks.len() + self.codex_tasks.len() + self.active_agents().count()
         } else {
             0
         }
+    }
+    pub fn ai_panel_has_tasks(&self) -> bool {
+        self.ai_task_count() > 0 || (self.cfg.ai.pill && !self.ai_recent_done.is_empty())
+    }
+    pub fn find_ai_task(&self, key: &str) -> Option<&AiTask> {
+        self.agy_tasks
+            .iter()
+            .chain(self.codex_tasks.iter())
+            .find(|t| t.key == key)
+            .or_else(|| self.ai_recent_done.get(key))
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
@@ -2016,6 +2050,7 @@ pub mod tests {
     }
     #[test]
     fn ai_pill_respects_visibility_and_prioritizes_requests() {
+        use smooth_core::ai_tasks::{TaskEnv, TaskPhase, TaskSource};
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.accounts = vec![Plan { id: "a".into(), windows: vec![smooth_core::usage::Window { label: String::new(), used: 1.0, resets_at: 0, length: 18000, worth: None }], ..Default::default() }];
         assert_eq!(st.pill(0), Pill::Idle);
@@ -2023,12 +2058,37 @@ pub mod tests {
         assert_eq!(st.pill(0), Pill::Limits);
         st.cfg.ai.accounts.insert("a".into(), smooth_core::config::Showing::Hidden);
         assert_eq!(st.pill(0), Pill::Idle);
-        st.codex_tasks = vec![(1, Instant::now())];
+        st.codex_tasks = vec![AiTask {
+            key: "codex:win:1".into(),
+            source: TaskSource::Codex,
+            env: TaskEnv::Windows,
+            project: "smooth".into(),
+            title: String::new(),
+            origin: String::new(),
+            phase: TaskPhase::Working,
+            started_at: 100,
+            updated_at: 100,
+        }];
         assert_eq!(st.pill(0), Pill::Codex);
         st.cfg.alerts.agents = Agents::Needed;
         st.agents = Some(vec![Agent { id: "1".into(), title: "test".into(), project: String::new(), run: String::new(), phase: Phase::Approval, by: Maker::T3, within: vec![] }]);
         assert_eq!(st.pill(0), Pill::Agents);
         assert_eq!(st.ai_task_count(), 2);
+        st.agy_tasks = vec![AiTask {
+            key: "agy:wsl:1".into(),
+            source: TaskSource::Agy,
+            env: TaskEnv::Wsl,
+            project: "smooth".into(),
+            title: "访谈".into(),
+            origin: "Antigravity".into(),
+            phase: TaskPhase::Waiting,
+            started_at: 101,
+            updated_at: 101,
+        }];
+        assert_eq!(st.pill(0), Pill::Codex);
+        assert_eq!(st.ai_task_count(), 3);
+        assert_eq!(st.ai_waiting_count(), 2);
+        st.agy_tasks.clear();
         st.agents.as_mut().unwrap().push(Agent { id: "2".into(), title: "another".into(), project: String::new(), run: String::new(), phase: Phase::Working, by: Maker::T3, within: vec![] });
         assert_eq!(st.ai_task_count(), 2, "only requests are enabled");
         st.cfg.alerts.agents = Agents::All;

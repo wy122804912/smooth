@@ -140,10 +140,46 @@ fn over(st: &State) -> Toast {
 }
 
 fn ai_tasks(st: &mut State) {
+    use smooth_core::ai_tasks::{AiTask, TaskEnv, TaskPhase, TaskSource};
     st.cfg.ai.pill = true;
     st.cfg.alerts.agents = Agents::All;
-    let now = Instant::now();
-    st.codex_tasks = vec![(1, now - Duration::from_secs(151)), (2, now - Duration::from_secs(80))];
+    let now = os::util::now();
+    st.agy_tasks = vec![AiTask {
+        key: "agy:wsl:1".into(),
+        source: TaskSource::Agy,
+        env: TaskEnv::Wsl,
+        project: "smooth".into(),
+        title: "Smooth 新功能规划访谈".into(),
+        origin: "Antigravity".into(),
+        phase: TaskPhase::Waiting,
+        started_at: now - 185,
+        updated_at: now - 10,
+    }];
+    st.codex_tasks = vec![AiTask {
+        key: "codex:wsl:1".into(),
+        source: TaskSource::Codex,
+        env: TaskEnv::Wsl,
+        project: "smooth".into(),
+        title: String::new(),
+        origin: "codex_cli_rs".into(),
+        phase: TaskPhase::Working,
+        started_at: now - 92,
+        updated_at: now - 2,
+    }];
+    st.ai_recent_done.push(
+        AiTask {
+            key: "agy:wsl:done".into(),
+            source: TaskSource::Agy,
+            env: TaskEnv::Wsl,
+            project: "Tools3000".into(),
+            title: "远程桌面性能评估".into(),
+            origin: "Antigravity".into(),
+            phase: TaskPhase::Done,
+            started_at: now - 420,
+            updated_at: now - 125,
+        },
+        now,
+    );
     st.agents = Some(vec![agent("Build", Phase::Approval)]);
 }
 
@@ -628,8 +664,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.own.clear();
                     }
                     "codex" => {
+                        use smooth_core::ai_tasks::{AiTask, TaskEnv, TaskPhase, TaskSource};
+                        let now = os::util::now();
                         st.cfg.ai.pill = true;
-                        st.codex_tasks = vec![(1, Instant::now())];
+                        st.codex_tasks = vec![AiTask {
+                            key: "codex:wsl:demo".into(),
+                            source: TaskSource::Codex,
+                            env: TaskEnv::Wsl,
+                            project: "smooth".into(),
+                            title: String::new(),
+                            origin: "codex_cli_rs".into(),
+                            phase: TaskPhase::Working,
+                            started_at: now - 65,
+                            updated_at: now,
+                        }];
                         st.agents = None;
                     }
                     "tasks" => ai_tasks(st),

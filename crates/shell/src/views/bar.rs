@@ -248,7 +248,16 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             Pill::Toast => super::note::whole(st.toast.as_ref()?),
             Pill::Limits => (format!("{} · {}", tr("AI limits"), st.pill_plan()?.name), Act::Toggle(What::Widget(Island::Ai))),
             Pill::Codex | Pill::Agents if st.ai_task_count() > 1 => (task_summary(st), Act::Toggle(What::Widget(Island::Ai))),
-            Pill::Codex => (format!("Codex · {}", tr("At work")), Act::Codex),
+            Pill::Codex => {
+                let list = st.tracked_ai_tasks();
+                match list.first() {
+                    Some(t) => {
+                        let status = if t.phase.waits() { tr("Waiting for your answer") } else { tr("At work") };
+                        (format!("{} · {status}", t.pill_label()), Act::AiTask(t.key.clone()))
+                    }
+                    None => (format!("AI · {}", tr("At work")), Act::Toggle(What::Widget(Island::Ai))),
+                }
+            }
             Pill::Agents => match st.busy_agents()[..] {
                 [a, ..] if st.cfg.ai.pill && a.phase.waits() => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 [a] => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
@@ -1266,7 +1275,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 
 fn task_summary(st: &State) -> String {
     let count = st.ai_task_count();
-    let waiting = st.active_agents().filter(|a| a.phase.waits()).count() as u64;
+    let waiting = st.ai_waiting_count() as u64;
     if waiting == 0 {
         format!("AI · {}", plural(count as u64, "agent at work", "agents at work"))
     } else {
@@ -1418,7 +1427,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             }
         },
         Pill::Codex | Pill::Agents if st.ai_task_count() > 1 => {
-            let waits = st.active_agents().any(|a| a.phase.waits());
+            let waits = st.ai_waiting_count() > 0;
             let title = task_summary(st);
             f.gap(14.0);
             activity(f, st, waits);
@@ -1428,14 +1437,20 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Limits => pill_limits(f, st),
         Pill::Codex => {
+            let list = st.tracked_ai_tasks();
+            let Some(t) = list.first() else { return };
+            let waits = t.phase.waits();
+            let label = t.pill_label();
+            let status = if waits { tr("Waiting for your answer") } else { tr("At work") };
             f.gap(14.0);
-            activity(f, st, false);
-            f.text("Codex", 13.0, 600, c.text);
-            f.gap(9.0);
-            f.text(tr("At work"), 12.0, 400, c.dim);
-            f.gap(9.0);
-            let secs = st.codex_tasks.first().map_or(0, |(_, t)| t.elapsed().as_secs());
-            f.sized(&countdown(secs as i64), "88:88", 12.5, 600, c.accent);
+            activity(f, st, waits);
+            let label_w = (f.wide(&label, 13.0, 600).ceil() + 2.0).min(170.0);
+            f.add(label_w, |ui, r| ui.text(&label, r, 13.0, 600, if waits { c.warn } else { c.text }));
+            f.gap(8.0);
+            f.text(status, 12.0, 400, if waits { c.warn } else { c.dim });
+            f.gap(8.0);
+            let secs = t.elapsed_secs(smooth_platform::util::now());
+            f.sized(&countdown(secs), "88:88", 12.5, 600, if waits { c.warn } else { c.accent });
             f.gap(14.0);
         }
         Pill::Agents => {
@@ -1693,7 +1708,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
 fn brief(f: &mut Flow, st: &State, what: Pill) {
     let c = f.c;
     if matches!(what, Pill::Codex | Pill::Agents) && st.ai_task_count() > 1 {
-        let color = if st.active_agents().any(|a| a.phase.waits()) { c.warn } else { c.accent };
+        let color = if st.ai_waiting_count() > 0 { c.warn } else { c.accent };
         return f.add(PILL_H, |ui, r| ui.center(&format!("AI ×{}", st.ai_task_count()), r, 11.0, 600, color));
     }
     let level = |f: &mut Flow, glyph: char, v: f32| {

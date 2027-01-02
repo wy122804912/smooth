@@ -423,51 +423,129 @@ fn group_height(group: &[&Plan]) -> f32 {
     let line = if named(group) { LINE } else { 0.0 };
     26.0 + HEAD + group.iter().map(|p| line + p.windows.len().div_ceil(2) as f32 * PAIR + NEXT).sum::<f32>() - NEXT
 }
-const TASK_ROW: f32 = 40.0;
+const TASK_ROW: f32 = 46.0;
 fn tasks_height(count: usize) -> f32 {
     HEAD + 20.0 + TASK_ROW * count as f32
 }
 fn ai_empty(st: &State) -> bool {
-    st.ai_task_count() == 0 && plans(st).next().is_none()
+    !st.ai_panel_has_tasks() && plans(st).next().is_none()
 }
 fn plans_height(st: &State) -> f32 {
     // The scroll extent and the space reserved by size() must agree. A gap
     // belongs between cards, never after the last one.
     let now = utc(st);
-    let all: Vec<f32> = if st.cfg.ai.grouped { groups(st).iter().map(|g| group_height(g)).collect() } else { plans(st).map(|p| plan_height(p, now)).collect() };
+    let mut cards: Vec<f32> = Vec::new();
     let tasks = st.ai_task_count();
-    let extra = if tasks == 0 { 0.0 } else { tasks_height(tasks) + if all.is_empty() { 0.0 } else { GAP } };
-    all.iter().sum::<f32>() + GAP * all.len().saturating_sub(1) as f32 + extra
+    if tasks > 0 {
+        cards.push(tasks_height(tasks));
+    }
+    let done = if st.cfg.ai.pill { st.ai_recent_done.len() } else { 0 };
+    if done > 0 {
+        cards.push(tasks_height(done));
+    }
+    if st.cfg.ai.grouped {
+        cards.extend(groups(st).iter().map(|g| group_height(g)));
+    } else {
+        cards.extend(plans(st).map(|p| plan_height(p, now)));
+    }
+    cards.iter().sum::<f32>() + GAP * cards.len().saturating_sub(1) as f32
 }
 
-/// Do not place session paths, prompts or chat titles in the UI or accessibility tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskTone {
+    Working,
+    Waiting,
+    Done,
+}
+
+fn ai_task_row(ui: &mut Ui, a: &mut Rect, title: String, sub: String, status: String, tone: TaskTone, action: Act) {
+    let waits = tone == TaskTone::Waiting;
+    let r = a.cut_top(TASK_ROW).inset(0.0, 1.0);
+    let spot = ui.spot(r, &title, 10.0, action);
+    spot.detail = format!("{sub} · {status}");
+    spot.tip = Some(format!("{title} ({sub}) · {status}"));
+    let mut words = r.inset(6.0, 3.0);
+    let icon = words.cut_left(24.0);
+    let (glyph, icon_col) = match tone {
+        TaskTone::Waiting => (g::BELL, ui.c.warn),
+        TaskTone::Done => (g::CHECK, ui.c.dim),
+        TaskTone::Working => (g::CODE, ui.c.accent),
+    };
+    ui.p.icon(glyph, icon, 15.0, icon_col);
+    words.cut_left(6.0);
+    let right_w = (ui.p.measure(&status, 12.0, 400) + 4.0).min(words.w * 0.48);
+    let right = words.cut_right(right_w);
+    words.cut_right(6.0);
+    let top = words.cut_top(20.0);
+    ui.text(&title, top, 13.0, 600, if waits { ui.c.warn } else { ui.c.text });
+    ui.text(&sub, words, 11.5, 400, ui.c.faint);
+    ui.right(&status, right, 12.0, if waits { 600 } else { 400 }, if waits { ui.c.warn } else { ui.c.dim });
+}
+
 fn ai_tasks(ui: &mut Ui, mut a: Rect, count: usize) {
     let st = ui.st;
+    let now = smooth_platform::util::now();
     ui.card(a);
     a = a.inset(10.0, 10.0);
     ui.text(&format!("{} · {count}", tr("Tasks")), a.cut_top(HEAD).inset(6.0, 0.0), 14.0, 600, ui.c.text);
-    let mut row = |name: String, status: String, waits: bool, action: Act| {
-        let r = a.cut_top(TASK_ROW).inset(0.0, 1.0);
-        let spot = ui.spot(r, &name, 10.0, action);
-        spot.detail = status.clone();
-        spot.tip = Some(format!("{name} · {status}"));
-        let mut words = r.inset(6.0, 0.0);
-        let icon = words.cut_left(24.0);
-        ui.p.icon(if waits { g::BELL } else { g::CODE }, icon, 15.0, if waits { ui.c.warn } else { ui.c.accent });
-        words.cut_left(6.0);
-        let right = words.cut_right((ui.p.measure(&status, 12.5, 400) + 4.0).min(words.w * 0.58));
-        words.cut_right(6.0);
-        ui.text(&name, words, 13.0, 600, ui.c.text);
-        ui.right(&status, right, 12.5, 400, if waits { ui.c.warn } else { ui.c.dim });
-    };
-    let mut agents: Vec<_> = st.active_agents().enumerate().collect();
-    agents.sort_by_key(|(_, a)| !a.phase.waits());
-    for (i, agent) in agents {
-        row(format!("{} #{}", agent.by.name(), i + 1), doing(agent.phase).into(), agent.phase.waits(), Act::Agent(agent.id.clone()));
+
+    // Waiting tasks first across both AGY/Codex and upstream Agents.
+    let tracked = st.tracked_ai_tasks();
+    let mut agents: Vec<_> = st.active_agents().collect();
+    agents.sort_by_key(|a| !a.phase.waits());
+
+    for t in tracked.iter().filter(|t| t.phase.waits()) {
+        let duration = smooth_core::date::countdown(t.elapsed_secs(now));
+        let sub = format!("{} · {}", t.source.name(), t.env.label());
+        ai_task_row(ui, &mut a, t.panel_title(), sub, format!("{} · {duration}", tr("Waiting for your answer")), TaskTone::Waiting, Act::AiTask(t.key.clone()));
     }
-    for (id, start) in &st.codex_tasks {
-        let duration = smooth_core::date::countdown(start.elapsed().as_secs() as i64);
-        row(format!("Codex #{id}"), format!("{} · {duration}", tr("At work")), false, Act::Codex);
+    for agent in agents.iter().filter(|a| a.phase.waits()) {
+        let title = if !agent.project.is_empty() && !agent.title.is_empty() {
+            format!("{} · {}", agent.project, agent.title)
+        } else if !agent.title.is_empty() {
+            agent.title.clone()
+        } else {
+            agent.by.name().into()
+        };
+        ai_task_row(ui, &mut a, title, agent.by.name().into(), doing(agent.phase).into(), TaskTone::Waiting, Act::Agent(agent.id.clone()));
+    }
+    for t in tracked.iter().filter(|t| !t.phase.waits()) {
+        let duration = smooth_core::date::countdown(t.elapsed_secs(now));
+        let sub = format!("{} · {}", t.source.name(), t.env.label());
+        ai_task_row(ui, &mut a, t.panel_title(), sub, format!("{} · {duration}", tr("At work")), TaskTone::Working, Act::AiTask(t.key.clone()));
+    }
+    for agent in agents.iter().filter(|a| !a.phase.waits()) {
+        let title = if !agent.project.is_empty() && !agent.title.is_empty() {
+            format!("{} · {}", agent.project, agent.title)
+        } else if !agent.title.is_empty() {
+            agent.title.clone()
+        } else {
+            agent.by.name().into()
+        };
+        ai_task_row(ui, &mut a, title, agent.by.name().into(), doing(agent.phase).into(), TaskTone::Working, Act::Agent(agent.id.clone()));
+    }
+}
+
+fn ai_recent_done(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    let now = smooth_platform::util::now();
+    let items = st.ai_recent_done.items();
+    ui.card(a);
+    a = a.inset(10.0, 10.0);
+    let mut head = a.cut_top(HEAD).inset(6.0, 0.0);
+    let clear_label = tr("Clear everything");
+    let clear_w = (ui.p.measure(clear_label, 12.0, 500) + 14.0).max(52.0);
+    let clear_r = head.cut_right(clear_w).inset(0.0, 2.0);
+    ui.spot(clear_r, clear_label, 8.0, Act::AiDoneClear);
+    ui.center(clear_label, clear_r, 12.0, 500, ui.c.dim);
+    ui.text(&format!("{} · {}", tr("Finished"), items.len()), head, 14.0, 600, ui.c.text);
+
+    for t in items {
+        let sub = format!("{} · {}", t.source.name(), t.env.label());
+        let state = if t.phase == smooth_core::ai_tasks::TaskPhase::Aborted { tr("Paused") } else { tr("Finished") };
+        let ago = (now - t.updated_at).max(0);
+        let status = if ago >= 60 { format!("{state} · {}", span(ago)) } else { state.into() };
+        ai_task_row(ui, &mut a, t.panel_title(), sub, status, TaskTone::Done, Act::AiTask(t.key.clone()));
     }
 }
 
@@ -804,6 +882,10 @@ pub fn body(ui: &mut Ui, w: &What) {
             ai_tasks(ui, a.cut_top(tasks_height(tasks)), tasks);
             a.cut_top(GAP);
         }
+        if st.cfg.ai.pill && !st.ai_recent_done.is_empty() {
+            ai_recent_done(ui, a.cut_top(tasks_height(st.ai_recent_done.len())));
+            a.cut_top(GAP);
+        }
         if st.cfg.ai.grouped {
             for g in groups(st) {
                 group(ui, a.cut_top(group_height(&g)), &g);
@@ -867,15 +949,29 @@ mod tests {
 
     #[test]
     fn tasks_fit_without_accounts_and_scroll_together_with_limits() {
+        use smooth_core::ai_tasks::{AiTask, TaskEnv, TaskPhase, TaskSource};
         let mut st = example();
         st.cfg.ai.pill = true;
-        st.codex_tasks = vec![(1, std::time::Instant::now()), (2, std::time::Instant::now())];
+        let task = |k: &str| AiTask {
+            key: k.into(),
+            source: TaskSource::Codex,
+            env: TaskEnv::Wsl,
+            project: "smooth".into(),
+            title: String::new(),
+            origin: String::new(),
+            phase: TaskPhase::Working,
+            started_at: 100,
+            updated_at: 100,
+        };
+        st.codex_tasks = vec![task("1"), task("2")];
         assert!(!ai_empty(&st));
         assert_eq!(plans_height(&st), tasks_height(2));
+        st.ai_recent_done.push(AiTask { phase: TaskPhase::Done, ..task("3") }, 120);
+        assert_eq!(plans_height(&st), tasks_height(2) + GAP + tasks_height(1));
         st.accounts.push(Plan::default());
         let with_tasks = plans_height(&st);
         st.cfg.ai.pill = false;
-        assert_eq!(with_tasks - plans_height(&st), tasks_height(2) + GAP);
+        assert_eq!(with_tasks - plans_height(&st), tasks_height(2) + GAP + tasks_height(1) + GAP);
     }
 
     #[test]

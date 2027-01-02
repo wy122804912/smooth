@@ -31,11 +31,13 @@
 
 ## AI 胶囊
 
-`ai.pill` 默认关闭。额度复用 Plan、Seat 和原版面板。Codex 任务监听还要求 `ai.codex` 开启，复用原版会话目录发现逻辑，最多检查最近 12 份文件，单文件每次读取末尾最多 256 KiB，跟踪完整行偏移。只根据 event_msg 下的 task_started、task_complete 和 turn_aborted 更新状态。T3 的授权和回答事件沿用原有本地读取机制。
+`ai.pill` 默认关闭。额度复用 Plan、Seat 和原版面板。
 
-任务列表优先显示等待操作的任务。Codex 任务按匿名编号显示，点击可切回应用，不能精确定位会话。额度恢复提醒沿用 `ai.warn`，复用已有额度读数和重置时间。
+- **Codex（Windows + WSL）**：开启 `ai.codex` 后同时扫描 Windows `%USERPROFILE%\.codex\sessions` 与运行中 WSL 默认发行版的 `~/.codex\sessions`（绝不唤醒未运行的 WSL），单目录最多检查最近 12 份文件、每次读取末尾最多 256 KiB。从 `session_meta` 提取项目名与来源，从 `event_msg` 更新运行中、等待确认、已完成和已中止状态，并将运行中 WSL 的 Codex 额度按最新时间与 Windows 侧合并。
+- **Google Antigravity (AGY) 实时任务**：开启 `ai.agy`（Windows 或 WSL）后自动监听对应端 `conversation_summaries.db`（WSL 侧仅在默认发行版已运行时读取，优先通过 `-wal` 变更跳过无变化轮询），并结合 `transcript.jsonl` 末尾识别提问/等待操作态。子会话等待状态会冒泡到根会话。
+- **展示、留存与跳窗**：灵动岛折叠态精简展示等待态或项目名与耗时；AI 面板按“等待操作优先”列出项目名、会话标题、来源（Win/WSL）与耗时，并保留最近 5 分钟内最多 5 条“最近完成”记录（点击跳窗并自动移除，支持一键清除）。点击任务或提醒按标题、项目名与应用进程智能匹配并切换目标窗口。额度恢复提醒沿用 `ai.warn`。
 
-离屏预览使用 `smooth.exe --render pill-limits limits.png zh-cn`，另支持 pill-codex、pill-approval、settings-general 和 settings-ai。
+离屏预览使用 `smooth.exe --render ai-tasks ai-tasks.png zh-cn`，另支持 `pill-limits`、`pill-codex`、`pill-approval`、`settings-general` 和 `settings-ai`。
 
 ## Google Antigravity 额度
 
