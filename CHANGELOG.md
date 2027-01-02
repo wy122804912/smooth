@@ -3,13 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## 0.7.2
+## 0.7.3
 
-- 应用栏放不下时，优先显示当前应用和其他运行中的应用，再显示未启动的固定应用。左右滑动即可翻页，固定顺序保持不变。
-- 快捷面板底部增加键盘按钮，手机远程操作时可以发送组合键、复制粘贴或打开屏幕键盘。
-- 托盘支持手动刷新，并在图标管理页标出隐藏、空白和暂时缺失的固定图标。
-- AI 灵动岛可显示多个任务，详情优先列出等待操作的任务。开启额度提醒后，已知周期的额度恢复时也会提示。
-- 蓝牙列表可置顶常用设备。取消配对前会再次确认。
+### 个人增强版
+
+本版合入原版 0.7.2 的修复，保留个人版的窄屏翻页、远程快捷键、蓝牙直连、AI 灵动岛和 Tools3000 共存模式。
+
+- 修复任务栏点击后窗口未前置、最小化窗口无法切回，以及锁屏后任务栏位置异常等问题。
+- 改进中文输入时的搜索、程序启动和通知显示。
+- 修复部分托盘图标更新后消失的问题，同一应用的多个图标可分别固定。
+- 蓝牙双耳耳机合并显示，并显示电量较低一侧的读数。
 
 Only repairs this time, more than 160 of them, and most were sent in by you.
 
@@ -57,6 +60,14 @@ Only repairs this time, more than 160 of them, and most were sent in by you.
 
 - If handing over to a new version fails, the old one is put back.
 - Better wording in Arabic, Portuguese, Russian and Vietnamese.
+
+## 0.7.2
+
+- 应用栏放不下时，优先显示当前应用和其他运行中的应用，再显示未启动的固定应用。左右滑动即可翻页，固定顺序保持不变。
+- 快捷面板底部增加键盘按钮，手机远程操作时可以发送组合键、复制粘贴或打开屏幕键盘。
+- 托盘支持手动刷新，并在图标管理页标出隐藏、空白和暂时缺失的固定图标。
+- AI 灵动岛可显示多个任务，详情优先列出等待操作的任务。开启额度提醒后，已知周期的额度恢复时也会提示。
+- 蓝牙列表可置顶常用设备。取消配对前会再次确认。
 
 ## 0.7.1
 
